@@ -1,0 +1,15 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  @apply bg-slate-950 text-slate-100 min-h-screen font-sans;
+}
+
+.card-premium {
+  @apply bg-slate-900/40 backdrop-blur-md border border-slate-800/80 rounded-2xl p-6 transition-all duration-300 hover:border-slate-700/80 hover:shadow-lg hover:shadow-indigo-500/5;
+}
+
+.btn-premium {
+  @apply bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-medium py-2.5 px-5 rounded-xl transition-all duration-200 active:scale-[0.98] shadow-md shadow-indigo-500/20 hover:shadow-indigo-500/35;
+}

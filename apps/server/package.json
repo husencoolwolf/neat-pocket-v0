@@ -1,0 +1,28 @@
+{
+  "name": "neat-pocket-server",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node src/index.js",
+    "test": "vitest run --fileParallelism=false"
+  },
+  "dependencies": {
+    "@google/genai": "^0.2.0",
+    "@hono/node-server": "^1.11.2",
+    "@whiskeysockets/baileys": "^6.6.0",
+    "bcrypt": "^5.1.1",
+    "dotenv": "^16.4.5",
+    "hono": "^4.4.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.4.1",
+    "node-cron": "^3.0.3",
+    "pino": "^9.1.0",
+    "qrcode-terminal": "^0.12.0",
+    "sharp": "^0.33.4",
+    "yahoo-finance2": "^2.13.0"
+  },
+  "devDependencies": {
+    "vitest": "^1.6.0"
+  }
+}
