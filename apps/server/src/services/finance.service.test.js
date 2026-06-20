@@ -55,9 +55,9 @@ describe('Finance Service Logic', () => {
     expect(updatedPocket.currentBalance).toBe(150000);
   });
 
-  it('updates pocket balance atomically for income and expense transactions', async () => {
-    // Income increases balance
-    const resultInc = await createTransaction({
+  it('does not alter pocket balance for income and expense transactions', async () => {
+    // Current balance should stay same as after saving transaction (150000)
+    await createTransaction({
       userId: user._id,
       type: 'income',
       amount: 20000,
@@ -65,10 +65,9 @@ describe('Finance Service Logic', () => {
       pocketId: pocket._id
     });
     const pocketInc = await Pocket.findById(pocket._id);
-    expect(pocketInc.currentBalance).toBe(170000);
+    expect(pocketInc.currentBalance).toBe(150000);
 
-    // Expense decreases balance
-    const resultExp = await createTransaction({
+    await createTransaction({
       userId: user._id,
       type: 'expense',
       amount: 30000,
@@ -76,7 +75,7 @@ describe('Finance Service Logic', () => {
       pocketId: pocket._id
     });
     const pocketExp = await Pocket.findById(pocket._id);
-    expect(pocketExp.currentBalance).toBe(140000);
+    expect(pocketExp.currentBalance).toBe(150000);
   });
 
   it('deletes transaction and reverts pocket balances', async () => {
@@ -89,12 +88,12 @@ describe('Finance Service Logic', () => {
     });
 
     const updatedPocketAfterSave = await Pocket.findById(pocket._id);
-    expect(updatedPocketAfterSave.currentBalance).toBe(160000);
+    expect(updatedPocketAfterSave.currentBalance).toBe(170000); // 150000 + 20000
 
     await deleteTransaction(result.transaction._id, user._id);
 
     const revertedPocket = await Pocket.findById(pocket._id);
-    expect(revertedPocket.currentBalance).toBe(140000);
+    expect(revertedPocket.currentBalance).toBe(150000); // 170000 - 20000
   });
 
   it('stores receiptImageUrl successfully on transaction creation', async () => {

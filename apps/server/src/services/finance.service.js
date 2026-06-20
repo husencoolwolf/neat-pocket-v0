@@ -37,7 +37,8 @@ async function executeCreateTransaction({ userId, type, amount, category, note, 
     throw new Error('Pocket not found or does not belong to user');
   }
 
-  if (type === 'saving' || type === 'income') {
+  // ponytail: pocket is a savings pocket, only 'saving' transactions alter its balance
+  if (type === 'saving') {
     pocket.currentBalance += amount;
     if (pocket.kind !== 'cash') {
       const price = pocket.lastPricePerUnit || 0;
@@ -46,16 +47,8 @@ async function executeCreateTransaction({ userId, type, amount, category, note, 
         pocket.totalUnits = (pocket.totalUnits || 0) + addedUnits;
       }
     }
-  } else if (type === 'expense') {
-    pocket.currentBalance -= amount;
-    if (pocket.kind !== 'cash') {
-      const price = pocket.lastPricePerUnit || 0;
-      if (price > 0) {
-        pocket.totalUnits = Math.max(0, (pocket.totalUnits || 0) - (amount / price));
-      }
-    }
+    await pocket.save(sessionOpt);
   }
-  await pocket.save(sessionOpt);
 
   const transaction = new Transaction({
     userId,
@@ -123,22 +116,12 @@ async function executeDeleteTransaction(transactionId, userId, session) {
   }
 
   const pocket = await Pocket.findOne({ _id: transaction.pocketId, userId }).session(session);
-  if (pocket) {
-    if (transaction.type === 'saving' || transaction.type === 'income') {
-      pocket.currentBalance -= transaction.amount;
-      if (pocket.kind !== 'cash') {
-        const price = pocket.lastPricePerUnit || 0;
-        if (price > 0) {
-          pocket.totalUnits = Math.max(0, (pocket.totalUnits || 0) - (transaction.amount / price));
-        }
-      }
-    } else if (transaction.type === 'expense') {
-      pocket.currentBalance += transaction.amount;
-      if (pocket.kind !== 'cash') {
-        const price = pocket.lastPricePerUnit || 0;
-        if (price > 0) {
-          pocket.totalUnits = (pocket.totalUnits || 0) + (transaction.amount / price);
-        }
+  if (pocket && transaction.type === 'saving') {
+    pocket.currentBalance -= transaction.amount;
+    if (pocket.kind !== 'cash') {
+      const price = pocket.lastPricePerUnit || 0;
+      if (price > 0) {
+        pocket.totalUnits = Math.max(0, (pocket.totalUnits || 0) - (transaction.amount / price));
       }
     }
     await pocket.save(sessionOpt);
