@@ -2,16 +2,19 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import mongoose from 'mongoose';
 import { registerUser, loginUser, generateTokens, verifyAccessToken, verifyRefreshToken } from './auth.service.js';
 import { User } from '../models/user.js';
+import { Pocket } from '../models/pocket.js';
 import { connectDB, disconnectDB } from '../lib/db.js';
 
 describe('Auth Service', () => {
   beforeAll(async () => {
     await connectDB();
     await User.deleteMany({});
+    await Pocket.deleteMany({});
   });
 
   afterAll(async () => {
     await User.deleteMany({});
+    await Pocket.deleteMany({});
     await disconnectDB();
   });
 

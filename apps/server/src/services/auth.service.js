@@ -1,6 +1,7 @@
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { User } from '../models/user.js';
+import { Pocket } from '../models/pocket.js';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -47,6 +48,17 @@ export async function registerUser({ name, email, password }) {
   const passwordHash = await hashPassword(password);
   const user = new User({ name, email, passwordHash });
   await user.save();
+
+  // ponytail: automatically create default pocket for new registered user
+  const defaultPocket = new Pocket({
+    userId: user._id,
+    name: 'Dompet Utama',
+    kind: 'cash',
+    isDefault: true,
+    currentBalance: 0
+  });
+  await defaultPocket.save();
+
   const tokens = generateTokens(user._id.toString());
   return {
     user: { id: user._id.toString(), name: user.name, email: user.email },
