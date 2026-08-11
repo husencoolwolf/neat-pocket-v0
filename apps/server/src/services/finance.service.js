@@ -1,6 +1,7 @@
 import { Transaction } from '../models/transaction.js';
 import { Pocket } from '../models/pocket.js';
 import { PocketEntry } from '../models/pocket_entry.js';
+import { UserMonthlySummary } from '../models/user_monthly_summary.js';
 import mongoose from 'mongoose';
 
 // Helper to check if database supports replica sets/transactions
@@ -9,53 +10,84 @@ function supportsTransactions() {
   return topologyType && topologyType.toLowerCase().includes('replica');
 }
 
+/**
+ * Atomically updates or creates the UserMonthlySummary pre-aggregated document on transaction creation.
+ * 
+ * @param {object} params - Transaction data containing userId, type, amount, date.
+ * @param {object} [session] - Optional Mongoose session.
+ */
+export async function updateMonthlySummaryOnCreateTransaction({ userId, type, amount, date }, session) {
+  const txDate = date ? new Date(date) : new Date();
+  const year = txDate.getFullYear();
+  const month = txDate.getMonth() + 1;
+  const netDelta = type === 'income' ? amount : -amount;
+
+  const sessionOpt = session ? { session } : undefined;
+
+  await UserMonthlySummary.updateOne(
+    { userId, year, month },
+    {
+      $inc: {
+        [type]: amount,
+        net: netDelta
+      }
+    },
+    { upsert: true, ...sessionOpt }
+  );
+}
+
+/**
+ * Atomically decrements the UserMonthlySummary pre-aggregated document on transaction deletion.
+ * 
+ * @param {object} params - Transaction data containing userId, type, amount, date.
+ * @param {object} [session] - Optional Mongoose session.
+ */
+export async function updateMonthlySummaryOnDeleteTransaction({ userId, type, amount, date }, session) {
+  const txDate = date ? new Date(date) : new Date();
+  const year = txDate.getFullYear();
+  const month = txDate.getMonth() + 1;
+  const netDelta = type === 'income' ? -amount : amount;
+
+  const sessionOpt = session ? { session } : undefined;
+
+  await UserMonthlySummary.updateOne(
+    { userId, year, month },
+    {
+      $inc: {
+        [type]: -amount,
+        net: netDelta
+      }
+    },
+    sessionOpt
+  );
+}
+
 async function executeCreateTransaction({ userId, type, amount, category, note, date, pocketId, source, receiptImageUrl, labels, counterparty, paymentMethodId, location, attachments }, session) {
   const sessionOpt = session ? { session } : undefined;
   let createdPocketEntry = null;
+  let pocket = null;
 
-  let finalPocketId = pocketId;
-  if (!finalPocketId) {
-    let defaultPocket = await Pocket.findOne({ userId, isDefault: true }).session(session);
-    if (!defaultPocket) {
-      defaultPocket = await Pocket.findOne({ userId }).session(session);
+  if (pocketId) {
+    pocket = await Pocket.findOne({ _id: pocketId, userId }).session(session);
+    if (!pocket) {
+      throw new Error('Pocket not found or does not belong to user');
     }
-    if (!defaultPocket) {
-      defaultPocket = new Pocket({
-        userId,
-        name: 'Dompet Utama',
-        kind: 'cash',
-        isDefault: true,
-        currentBalance: 0
-      });
-      await defaultPocket.save(sessionOpt);
-    }
-    finalPocketId = defaultPocket._id;
-  }
 
-  const pocket = await Pocket.findOne({ _id: finalPocketId, userId }).session(session);
-  if (!pocket) {
-    throw new Error('Pocket not found or does not belong to user');
-  }
-
-  if (type === 'saving' || type === 'income') {
-    pocket.currentBalance += amount;
-    if (pocket.kind !== 'cash') {
-      const price = pocket.lastPricePerUnit || 0;
-      if (price > 0) {
-        const addedUnits = amount / price;
-        pocket.totalUnits = (pocket.totalUnits || 0) + addedUnits;
+    if (type === 'saving' || type === 'income') {
+      pocket.currentBalance += amount;
+      if (type === 'saving' && pocket.kind !== 'cash') {
+        const price = pocket.lastPricePerUnit || 0;
+        if (price > 0) {
+          const addedUnits = amount / price;
+          pocket.totalUnits = (pocket.totalUnits || 0) + addedUnits;
+        }
       }
-    }
-  } else if (type === 'expense') {
-    pocket.currentBalance -= amount;
-    if (pocket.kind !== 'cash') {
-      const price = pocket.lastPricePerUnit || 0;
-      if (price > 0) {
-        pocket.totalUnits = Math.max(0, (pocket.totalUnits || 0) - (amount / price));
-      }
+      await pocket.save(sessionOpt);
+    } else if (type === 'expense') {
+      pocket.currentBalance -= amount;
+      await pocket.save(sessionOpt);
     }
   }
-  await pocket.save(sessionOpt);
 
   const transaction = new Transaction({
     userId,
@@ -66,7 +98,7 @@ async function executeCreateTransaction({ userId, type, amount, category, note, 
     date: date || new Date(),
     source: source || 'web',
     receiptImageUrl: receiptImageUrl || null,
-    pocketId: finalPocketId,
+    pocketId: pocketId || null,
     labels: labels || [],
     counterparty: counterparty || '',
     paymentMethodId: paymentMethodId || null,
@@ -75,12 +107,12 @@ async function executeCreateTransaction({ userId, type, amount, category, note, 
   });
   await transaction.save(sessionOpt);
 
-  if (type === 'saving') {
+  if (pocket && type === 'saving') {
     const price = pocket.lastPricePerUnit || 0;
     const addedUnits = price > 0 ? (amount / price) : 0;
 
     const entry = new PocketEntry({
-      pocketId: finalPocketId,
+      pocketId: pocket._id,
       userId,
       transactionId: transaction._id,
       amountIdr: amount,
@@ -92,6 +124,14 @@ async function executeCreateTransaction({ userId, type, amount, category, note, 
     await entry.save(sessionOpt);
     createdPocketEntry = entry;
   }
+
+  // Pre-aggregate transaction to UserMonthlySummary
+  await updateMonthlySummaryOnCreateTransaction({
+    userId,
+    type,
+    amount,
+    date: transaction.date
+  }, session);
 
   return { transaction, pocketEntry: createdPocketEntry };
 }
@@ -122,31 +162,36 @@ async function executeDeleteTransaction(transactionId, userId, session) {
     throw new Error('Transaction not found or does not belong to user');
   }
 
-  const pocket = await Pocket.findOne({ _id: transaction.pocketId, userId }).session(session);
-  if (pocket) {
-    if (transaction.type === 'saving' || transaction.type === 'income') {
-      pocket.currentBalance -= transaction.amount;
-      if (pocket.kind !== 'cash') {
-        const price = pocket.lastPricePerUnit || 0;
-        if (price > 0) {
-          pocket.totalUnits = Math.max(0, (pocket.totalUnits || 0) - (transaction.amount / price));
+  if (transaction.pocketId) {
+    const pocket = await Pocket.findOne({ _id: transaction.pocketId, userId }).session(session);
+    if (pocket) {
+      if (transaction.type === 'saving' || transaction.type === 'income') {
+        pocket.currentBalance -= transaction.amount;
+        if (transaction.type === 'saving' && pocket.kind !== 'cash') {
+          const price = pocket.lastPricePerUnit || 0;
+          if (price > 0) {
+            pocket.totalUnits = Math.max(0, (pocket.totalUnits || 0) - (transaction.amount / price));
+          }
         }
-      }
-    } else if (transaction.type === 'expense') {
-      pocket.currentBalance += transaction.amount;
-      if (pocket.kind !== 'cash') {
-        const price = pocket.lastPricePerUnit || 0;
-        if (price > 0) {
-          pocket.totalUnits = (pocket.totalUnits || 0) + (transaction.amount / price);
-        }
+        await pocket.save(sessionOpt);
+      } else if (transaction.type === 'expense') {
+        pocket.currentBalance += transaction.amount;
+        await pocket.save(sessionOpt);
       }
     }
-    await pocket.save(sessionOpt);
   }
 
   if (transaction.type === 'saving') {
     await PocketEntry.deleteOne({ transactionId: transaction._id, userId }).session(session);
   }
+
+  // Revert pre-aggregated UserMonthlySummary
+  await updateMonthlySummaryOnDeleteTransaction({
+    userId,
+    type: transaction.type,
+    amount: transaction.amount,
+    date: transaction.date
+  }, session);
 
   await Transaction.deleteOne({ _id: transactionId }).session(sessionOpt);
   return { status: 'success' };

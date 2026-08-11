@@ -3,6 +3,10 @@
   import { invalidateAll } from '$app/navigation';
   export let data;
 
+  let showQuickAddModal = false;
+  let isUploading = false;
+  let selectedFile = null;
+
   let quickTx = {
     type: 'expense',
     amount: '',
@@ -13,8 +17,7 @@
     counterparty: '',
     paymentMethodId: '',
     location: '',
-    date: new Date().toISOString().substring(0, 16),
-    attachment: ''
+    date: new Date().toISOString().substring(0, 16)
   };
 
   let categories = {
@@ -25,20 +28,22 @@
 
   $: selectedCategories = categories[quickTx.type];
 
-  $: {
-    if (data.pockets.length > 0 && !quickTx.pocketId) {
-      const def = data.pockets.find(p => p.isDefault);
-      quickTx.pocketId = def ? def._id : data.pockets[0]._id;
-    }
-    if (data.paymentMethods.length > 0 && !quickTx.paymentMethodId) {
-      const def = data.paymentMethods.find(pm => pm.isDefault);
-      if (def) quickTx.paymentMethodId = def._id;
-    }
-  }
-
   async function handleQuickTx() {
-    if (!quickTx.amount || !quickTx.category || !quickTx.pocketId) return;
+    if (!quickTx.amount || !quickTx.category) return;
     try {
+      let attachmentUrl = null;
+      if (selectedFile) {
+        isUploading = true;
+        const formData = new FormData();
+        formData.append('file', selectedFile);
+        const uploadRes = await apiFetch('/api/upload', {
+          method: 'POST',
+          body: formData
+        });
+        attachmentUrl = uploadRes.url;
+        isUploading = false;
+      }
+
       await apiFetch('/api/transactions', {
         method: 'POST',
         body: JSON.stringify({
@@ -46,24 +51,33 @@
           amount: parseFloat(quickTx.amount),
           category: quickTx.category,
           note: quickTx.note,
-          pocketId: quickTx.pocketId,
+          pocketId: quickTx.pocketId || null,
           labels: quickTx.labels,
           counterparty: quickTx.counterparty,
           paymentMethodId: quickTx.paymentMethodId || null,
           location: quickTx.location || null,
           date: quickTx.date ? new Date(quickTx.date) : new Date(),
-          attachments: quickTx.attachment ? [quickTx.attachment] : []
+          attachments: attachmentUrl ? [attachmentUrl] : []
         })
       });
-      quickTx.amount = '';
-      quickTx.note = '';
-      quickTx.labels = [];
-      quickTx.counterparty = '';
-      quickTx.location = '';
-      quickTx.attachment = '';
-      quickTx.date = new Date().toISOString().substring(0, 16);
+
+      quickTx = {
+        type: 'expense',
+        amount: '',
+        category: 'Makan',
+        note: '',
+        pocketId: '',
+        labels: [],
+        counterparty: '',
+        paymentMethodId: '',
+        location: '',
+        date: new Date().toISOString().substring(0, 16)
+      };
+      selectedFile = null;
+      showQuickAddModal = false;
       await invalidateAll();
     } catch (err) {
+      isUploading = false;
       alert(err.message);
     }
   }
@@ -99,107 +113,107 @@
     </div>
   </div>
 
-  <!-- Main Content Grid -->
-  <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
-    <!-- Left 2 Cols: Recent Tx & Pockets -->
-    <div class="lg:col-span-2 space-y-8">
-      <!-- Pockets -->
-      <div class="space-y-4">
-        <div class="flex items-center justify-between">
-          <h2 class="text-xl font-bold font-heading">Active Pockets</h2>
-          <a href="/pockets" class="text-sm text-indigo-400 hover:text-indigo-300 font-medium">Manage Pockets →</a>
-        </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {#each data.pockets as pocket}
-            <div class="card-premium flex flex-col justify-between h-36">
-              <div class="flex items-start justify-between">
-                <div>
-                  <span class="text-2xl">{pocket.icon || '💼'}</span>
-                  <h4 class="font-bold mt-1 text-slate-200">{pocket.name}</h4>
-                </div>
-                <span class="text-xs font-semibold uppercase px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">{pocket.kind}</span>
-              </div>
-              <div>
-                <div class="flex items-baseline justify-between text-sm mb-1">
-                  <span class="text-slate-400">Balance</span>
-                  <span class="font-semibold text-slate-200">{formatIdr(pocket.currentBalance)}</span>
-                </div>
-                {#if pocket.targetAmount}
-                  <div class="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
-                    <div class="bg-indigo-500 h-full rounded-full" style="width: {Math.min(100, (pocket.currentBalance / pocket.targetAmount) * 100)}%"></div>
-                  </div>
-                {/if}
-              </div>
-            </div>
-          {/each}
-          {#if data.pockets.length === 0}
-            <div class="col-span-2 border border-dashed border-slate-800 rounded-2xl p-8 text-center text-slate-500">
-              Belum ada pocket tabungan. Mulai buat pocket tabungan baru!
-            </div>
-          {/if}
-        </div>
-      </div>
-
-      <!-- Recent Transactions -->
-      <div class="space-y-4">
-        <h2 class="text-xl font-bold font-heading">Recent Transactions</h2>
-        <div class="bg-slate-900/40 border border-slate-800/80 rounded-2xl overflow-hidden divide-y divide-slate-800/80">
-          {#each data.recentTransactions as tx}
-            <div class="p-4 flex items-center justify-between hover:bg-slate-900/20 transition-colors">
-              <div>
-                <h4 class="font-semibold text-slate-200">{tx.category}</h4>
-                <p class="text-xs text-slate-500 whitespace-pre-line">{tx.note || 'No note'} • {new Date(tx.date).toLocaleDateString('id-ID')}</p>
-              </div>
-              <span class="font-bold text-sm {tx.type === 'income' ? 'text-emerald-400' : tx.type === 'expense' ? 'text-rose-400' : 'text-violet-400'}">
-                {tx.type === 'income' ? '+' : '-'}{formatIdr(tx.amount)}
-              </span>
-            </div>
-          {/each}
-          {#if data.recentTransactions.length === 0}
-            <div class="p-8 text-center text-slate-500">Belum ada transaksi.</div>
-          {/if}
-        </div>
-      </div>
+  <!-- Recent Transactions Full Width Section -->
+  <div class="space-y-4">
+    <div class="flex items-center justify-between">
+      <h2 class="text-xl font-bold font-heading">Recent Transactions</h2>
+      <a href="/transactions" class="text-sm text-indigo-400 hover:text-indigo-300 font-medium">Lihat Semua →</a>
     </div>
+    <div class="bg-slate-900/40 border border-slate-800/80 rounded-2xl overflow-hidden divide-y divide-slate-800/80">
+      {#each data.recentTransactions as tx}
+        <div class="p-4 flex items-center justify-between hover:bg-slate-900/20 transition-colors">
+          <div class="flex items-center gap-3">
+            {#if tx.attachments && tx.attachments.length > 0}
+              <a href={tx.attachments[0]} target="_blank" class="w-10 h-10 rounded-xl bg-slate-800 overflow-hidden border border-slate-700 flex-shrink-0">
+                <img src={tx.attachments[0]} alt="Attachment" class="w-full h-full object-cover" />
+              </a>
+            {:else}
+              <div class="w-10 h-10 rounded-xl bg-slate-800/80 flex items-center justify-center text-slate-400 flex-shrink-0">
+                📄
+              </div>
+            {/if}
+            <div>
+              <h4 class="font-semibold text-slate-200">{tx.category}</h4>
+              <p class="text-xs text-slate-500 whitespace-pre-line">
+                {tx.note || 'Tanpa catatan'} • {new Date(tx.date).toLocaleDateString('id-ID')}
+                {#if tx.pocketId}
+                  • <span class="text-indigo-400">Pocket: {tx.pocketId.name || 'Pocket'}</span>
+                {/if}
+              </p>
+            </div>
+          </div>
+          <span class="font-bold text-sm {tx.type === 'income' ? 'text-emerald-400' : tx.type === 'expense' ? 'text-rose-400' : 'text-violet-400'}">
+            {tx.type === 'income' ? '+' : '-'}{formatIdr(tx.amount)}
+          </span>
+        </div>
+      {/each}
+      {#if data.recentTransactions.length === 0}
+        <div class="p-8 text-center text-slate-500">Belum ada transaksi. Tambahkan transaksi pertama Anda!</div>
+      {/if}
+    </div>
+  </div>
 
-    <!-- Right Col: Quick Transaction -->
-    <div>
-      <div class="card-premium sticky top-24 space-y-6">
-        <h3 class="text-lg font-bold font-heading">Quick Add Transaction</h3>
+  <!-- Sticky Floating Action Button (FAB - WhatsApp Style at Bottom Left) -->
+  <button
+    type="button"
+    on:click={() => (showQuickAddModal = true)}
+    class="fixed bottom-6 left-6 z-40 flex items-center justify-center w-14 h-14 bg-gradient-to-tr from-indigo-600 to-violet-500 hover:from-indigo-500 hover:to-violet-400 text-white rounded-full shadow-xl shadow-indigo-600/30 hover:scale-110 active:scale-95 transition-all duration-200 group"
+    title="Tambah Transaksi"
+  >
+    <svg xmlns="http://www.w3.org/2000/svg" class="w-7 h-7 group-hover:rotate-90 transition-transform duration-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4" />
+    </svg>
+  </button>
+
+  <!-- Quick Add Transaction Modal -->
+  {#if showQuickAddModal}
+    <div class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-4 overflow-y-auto">
+      <div class="bg-slate-900 border border-slate-800 w-full max-w-xl rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6 my-8">
+        <div class="flex items-center justify-between border-b border-slate-800 pb-4">
+          <div>
+            <h3 class="text-xl font-bold font-heading text-slate-100">Catat Transaksi</h3>
+            <p class="text-xs text-slate-400">Tambah pengeluaran, pemasukan, atau tabungan baru</p>
+          </div>
+          <button type="button" on:click={() => showQuickAddModal = false} class="text-slate-400 hover:text-slate-200 p-2 rounded-xl hover:bg-slate-800 transition-colors">
+            ✕
+          </button>
+        </div>
+
         <form on:submit|preventDefault={handleQuickTx} class="space-y-4">
           <div>
-            <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Type</label>
-            <div class="grid grid-cols-3 gap-2 bg-slate-950 p-1 rounded-xl border border-slate-850">
-              <button type="button" class="py-1.5 text-xs font-semibold rounded-lg {quickTx.type === 'expense' ? 'bg-rose-500/20 text-rose-400' : 'text-slate-400'}" on:click={() => { quickTx.type = 'expense'; quickTx.category = categories.expense[0]; }}>Expense</button>
-              <button type="button" class="py-1.5 text-xs font-semibold rounded-lg {quickTx.type === 'income' ? 'bg-emerald-500/20 text-emerald-400' : 'text-slate-400'}" on:click={() => { quickTx.type = 'income'; quickTx.category = categories.income[0]; }}>Income</button>
-              <button type="button" class="py-1.5 text-xs font-semibold rounded-lg {quickTx.type === 'saving' ? 'bg-indigo-500/20 text-indigo-400' : 'text-slate-400'}" on:click={() => { quickTx.type = 'saving'; quickTx.category = categories.saving[0]; }}>Saving</button>
+            <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Tipe Transaksi</label>
+            <div class="grid grid-cols-3 gap-2 bg-slate-950 p-1.5 rounded-xl border border-slate-800">
+              <button type="button" class="py-2 text-xs font-semibold rounded-lg transition-all {quickTx.type === 'expense' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' : 'text-slate-400 hover:text-slate-200'}" on:click={() => { quickTx.type = 'expense'; quickTx.category = categories.expense[0]; }}>Pengeluaran</button>
+              <button type="button" class="py-2 text-xs font-semibold rounded-lg transition-all {quickTx.type === 'income' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'text-slate-400 hover:text-slate-200'}" on:click={() => { quickTx.type = 'income'; quickTx.category = categories.income[0]; }}>Pemasukan</button>
+              <button type="button" class="py-2 text-xs font-semibold rounded-lg transition-all {quickTx.type === 'saving' ? 'bg-indigo-500/20 text-indigo-400 border border-indigo-500/30' : 'text-slate-400 hover:text-slate-200'}" on:click={() => { quickTx.type = 'saving'; quickTx.category = categories.saving[0]; }}>Tabungan</button>
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-amount">Jumlah (IDR)</label>
-              <input id="quick-amount" type="number" required bind:value={quickTx.amount} placeholder="50000" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm" />
+              <input id="quick-amount" type="number" required bind:value={quickTx.amount} placeholder="50000" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm" />
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-date">Tanggal & Waktu</label>
-              <input id="quick-date" type="datetime-local" bind:value={quickTx.date} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-slate-100 focus:outline-none text-xs" />
+              <input id="quick-date" type="datetime-local" bind:value={quickTx.date} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none text-xs" />
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-pocket">Pocket</label>
-              <select id="quick-pocket" required bind:value={quickTx.pocketId} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm">
+              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-pocket">Pocket (Opsional)</label>
+              <select id="quick-pocket" bind:value={quickTx.pocketId} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm">
+                <option value="">Tanpa Pocket (Opsional)</option>
                 {#each data.pockets as pocket}
-                  <option value={pocket._id}>{pocket.name}</option>
+                  <option value={pocket._id}>{pocket.name} ({pocket.kind})</option>
                 {/each}
               </select>
             </div>
 
             <div>
               <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-category">Kategori</label>
-              <select id="quick-category" bind:value={quickTx.category} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm">
+              <select id="quick-category" bind:value={quickTx.category} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm">
                 {#each selectedCategories as cat}
                   <option value={cat}>{cat}</option>
                 {/each}
@@ -207,15 +221,15 @@
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-counterparty">{quickTx.type === 'income' ? 'Payer' : 'Payee'}</label>
-              <input id="quick-counterparty" type="text" bind:value={quickTx.counterparty} placeholder={quickTx.type === 'income' ? 'Kantor' : 'Indomaret'} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-slate-100 focus:outline-none focus:border-indigo-500 text-sm" />
+              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-counterparty">{quickTx.type === 'income' ? 'Payer (Sumber)' : 'Penerima (Payee)'}</label>
+              <input id="quick-counterparty" type="text" bind:value={quickTx.counterparty} placeholder={quickTx.type === 'income' ? 'Perusahaan' : 'Indomaret'} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none focus:border-indigo-500 text-sm" />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-pm">Payment Method</label>
-              <select id="quick-pm" bind:value={quickTx.paymentMethodId} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm">
-                <option value="">Pilih Metode</option>
+              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-pm">Metode Pembayaran</label>
+              <select id="quick-pm" bind:value={quickTx.paymentMethodId} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm">
+                <option value="">Pilih Metode (Opsional)</option>
                 {#each data.paymentMethods as pm}
                   <option value={pm._id}>{pm.name}</option>
                 {/each}
@@ -223,19 +237,19 @@
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-location">Lokasi</label>
-              <input id="quick-location" type="text" bind:value={quickTx.location} placeholder="Malang" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-slate-100 focus:outline-none text-sm" />
+              <input id="quick-location" type="text" bind:value={quickTx.location} placeholder="Malang" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none text-sm" />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-attachment">Attachment URL</label>
-              <input id="quick-attachment" type="text" bind:value={quickTx.attachment} placeholder="https://..." class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-slate-100 focus:outline-none text-sm" />
+              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-file">Attachment (Upload File/Struk)</label>
+              <input id="quick-file" type="file" accept="image/*,.pdf" on:change={(e) => selectedFile = e.target.files[0]} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-300 text-xs focus:outline-none file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-500/20 file:text-indigo-400 hover:file:bg-indigo-500/30 cursor-pointer" />
             </div>
           </div>
 
           <div>
-            <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-labels">Labels (Multiple)</label>
+            <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-labels">Labels</label>
             <div class="flex flex-wrap gap-2 max-h-24 overflow-y-auto bg-slate-950 p-2.5 rounded-xl border border-slate-800">
               {#each data.labels as label}
                 <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer bg-slate-900 border border-slate-800 px-2 py-1 rounded-lg">
@@ -245,19 +259,24 @@
                 </label>
               {/each}
               {#if data.labels.length === 0}
-                <span class="text-xs text-slate-500">Belum ada label. Kelola di menu Settings.</span>
+                <span class="text-xs text-slate-500">Belum ada label. Kelola di Settings.</span>
               {/if}
             </div>
           </div>
 
           <div>
             <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-note">Catatan (Optional)</label>
-            <input id="quick-note" type="text" bind:value={quickTx.note} placeholder="makan siang di warteg" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm" />
+            <input id="quick-note" type="text" bind:value={quickTx.note} placeholder="makan siang di warteg" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm" />
           </div>
 
-          <button type="submit" class="w-full btn-premium py-2 text-sm font-semibold tracking-wider uppercase">Catat Transaksi</button>
+          <div class="flex items-center gap-4 pt-4">
+            <button type="submit" disabled={isUploading} class="flex-1 btn-premium py-2.5 text-sm font-semibold tracking-wider uppercase">
+              {isUploading ? 'Uploading File...' : 'Catat Transaksi'}
+            </button>
+            <button type="button" on:click={() => showQuickAddModal = false} class="bg-slate-800 hover:bg-slate-750 text-slate-300 font-semibold py-2.5 px-6 rounded-xl transition-all">Batal</button>
+          </div>
         </form>
       </div>
     </div>
-  </div>
+  {/if}
 </div>

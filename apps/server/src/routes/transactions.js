@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import mongoose from 'mongoose';
 import { requireAuth } from '../middlewares/auth.js';
 import { createTransaction, deleteTransaction } from '../services/finance.service.js';
 import { Transaction } from '../models/transaction.js';
@@ -68,28 +69,35 @@ txRouter.delete('/:id', async (c) => {
 txRouter.get('/summary', async (c) => {
   try {
     const userId = c.get('userId');
-    const month = parseInt(c.req.query('month') || new Date().getMonth() + 1);
-    const year = parseInt(c.req.query('year') || new Date().getFullYear());
+    const month = parseInt(c.req.query('month') || new Date().getMonth() + 1, 10);
+    const year = parseInt(c.req.query('year') || new Date().getFullYear(), 10);
 
     const start = new Date(year, month - 1, 1);
     const end = new Date(year, month, 0, 23, 59, 59);
 
-    const txs = await Transaction.find({
-      userId,
-      date: { $gte: start, $lte: end }
-    });
+    const userObjId = typeof userId === 'string' ? new mongoose.Types.ObjectId(userId) : userId;
 
-    let income = 0;
-    let expense = 0;
-    let saving = 0;
+    const result = await Transaction.aggregate([
+      {
+        $match: {
+          userId: userObjId,
+          date: { $gte: start, $lte: end }
+        }
+      },
+      {
+        $group: {
+          _id: null,
+          income: { $sum: { $cond: [{ $eq: ['$type', 'income'] }, '$amount', 0] } },
+          expense: { $sum: { $cond: [{ $eq: ['$type', 'expense'] }, '$amount', 0] } },
+          saving: { $sum: { $cond: [{ $eq: ['$type', 'saving'] }, '$amount', 0] } }
+        }
+      }
+    ]);
 
-    txs.forEach(t => {
-      if (t.type === 'income') income += t.amount;
-      else if (t.type === 'expense') expense += t.amount;
-      else if (t.type === 'saving') saving += t.amount;
-    });
+    const summary = result[0] || { income: 0, expense: 0, saving: 0 };
+    const net = summary.income - summary.expense - summary.saving;
 
-    return c.json({ income, expense, saving, net: income - expense - saving });
+    return c.json({ income: summary.income, expense: summary.expense, saving: summary.saving, net });
   } catch (e) {
     return c.json({ error: e.message }, 500);
   }

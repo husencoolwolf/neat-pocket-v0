@@ -2,6 +2,7 @@
   "name": "neat-pocket-server",
   "type": "module",
   "main": "src/index.js",
+  "packageManager": "pnpm@10.33.4",
   "scripts": {
     "dev": "node --watch src/index.js",
     "start": "node src/index.js",

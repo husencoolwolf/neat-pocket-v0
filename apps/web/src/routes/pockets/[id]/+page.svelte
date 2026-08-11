@@ -136,7 +136,12 @@
       <div class="flex items-center gap-3">
         <span class="text-4xl">{pocket.icon || '💼'}</span>
         <div>
-          <h1 class="text-3xl font-bold font-heading">{pocket.name}</h1>
+          <h1 class="text-3xl font-bold font-heading flex items-center gap-2">
+            {pocket.name}
+            {#if pocket.isDefault}
+              <span class="text-xs font-bold uppercase px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">DEFAULT</span>
+            {/if}
+          </h1>
           <p class="text-slate-400 mt-1">{pocket.description || 'Tanpa deskripsi'}</p>
         </div>
       </div>
