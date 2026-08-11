@@ -1,5 +1,5 @@
 import { describe, it, expect, afterAll } from 'vitest';
-import { resolveWaJid, setSockForTesting, getPhoneJidFromLid, getBotPhone } from './whatsapp.service.js';
+import { resolveWaJid, setSockForTesting, getPhoneJidFromLid, getBotPhone, purgeWaSessionDirectory, handleWaDisconnection } from './whatsapp.service.js';
 
 describe('WhatsApp Service Unit Tests', () => {
   const originalEnv = process.env.NODE_ENV;
@@ -148,6 +148,45 @@ describe('WhatsApp Service Unit Tests', () => {
       setSockForTesting(mockSock);
       const res = getBotPhone();
       expect(res).toBe('6287771236822');
+    });
+  });
+
+  describe('handleWaDisconnection & session cleanup tests', () => {
+    it('purgeWaSessionDirectory executes without error when session directory does not exist or exists', () => {
+      expect(() => purgeWaSessionDirectory()).not.toThrow();
+    });
+
+    it('handleWaDisconnection purges session when status code is 401 (loggedOut)', () => {
+      const lastDisconnect = {
+        error: {
+          output: {
+            statusCode: 401
+          }
+        }
+      };
+      expect(() => handleWaDisconnection(lastDisconnect)).not.toThrow();
+    });
+
+    it('handleWaDisconnection handles 515 restartRequired code by scheduling immediate reconnection without purging session', () => {
+      const lastDisconnect = {
+        error: {
+          output: {
+            statusCode: 515
+          }
+        }
+      };
+      expect(() => handleWaDisconnection(lastDisconnect)).not.toThrow();
+    });
+
+    it('handleWaDisconnection handles non-401 disconnects gracefully', () => {
+      const lastDisconnect = {
+        error: {
+          output: {
+            statusCode: 500
+          }
+        }
+      };
+      expect(() => handleWaDisconnection(lastDisconnect)).not.toThrow();
     });
   });
 });

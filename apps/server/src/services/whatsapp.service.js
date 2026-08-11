@@ -81,23 +81,22 @@ export async function initWhatsappBot() {
     }
 
     if (connection === 'close') {
-      const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
-      console.log('WhatsApp connection closed. Reconnecting:', shouldReconnect, lastDisconnect?.error);
-      if (shouldReconnect) {
-        if (reconnectTimeout) {
-          clearTimeout(reconnectTimeout);
-        }
-        reconnectTimeout = setTimeout(() => {
-          console.log('Attempting to reconnect WhatsApp Bot...');
-          initWhatsappBot();
-        }, 10 * 60 * 1000); // 10-minute throttle delay
-      }
+      handleWaDisconnection(lastDisconnect);
     } else if (connection === 'open') {
       console.log('WhatsApp Bot Connection is Open and Ready!');
     }
   });
 
-  sock.ev.on('creds.update', saveCreds);
+  sock.ev.on('creds.update', async () => {
+    try {
+      if (!fs.existsSync(SESSION_DIR)) {
+        fs.mkdirSync(SESSION_DIR, { recursive: true });
+      }
+      await saveCreds();
+    } catch (err) {
+      console.warn('[WA BOT] Warning saving credentials:', err.message);
+    }
+  });
 
   sock.ev.on('chats.phoneNumberShare', async ({ lid, jid }) => {
     try {
@@ -756,4 +755,73 @@ export function getBotPhone() {
  */
 export function setSockForTesting(s) {
   sock = s;
+}
+
+/**
+ * Safely removes invalid or logged-out WhatsApp session files from disk.
+ * Allows Baileys to start fresh and generate a new QR code upon renewal.
+ */
+export function purgeWaSessionDirectory() {
+  try {
+    if (sock) {
+      try {
+        sock.ev?.removeAllListeners();
+        sock.end?.(undefined);
+      } catch (err) {
+        console.warn('[WA BOT] Error cleaning socket during session purge:', err.message);
+      }
+      sock = null;
+    }
+
+    if (fs.existsSync(SESSION_DIR)) {
+      fs.rmSync(SESSION_DIR, { recursive: true, force: true });
+      console.log(`[WA BOT] Successfully purged invalid session directory at: ${SESSION_DIR}`);
+    }
+    fs.mkdirSync(SESSION_DIR, { recursive: true });
+  } catch (err) {
+    console.error(`[WA BOT] Failed to purge session directory: ${err.message}`);
+  }
+}
+
+/**
+ * Handles disconnection events for WhatsApp socket.
+ * - Detects 401 Unauthorized / logged-out sessions, clears stale credentials, and triggers immediate QR renewal.
+ * - Detects 515 Stream Errored / restartRequired, which occurs right after QR login, and triggers immediate socket restart.
+ * - For general network hiccups, reconnects with a short retry delay (3 seconds).
+ * 
+ * @param {object} lastDisconnect - The disconnection error payload from Baileys.
+ */
+export function handleWaDisconnection(lastDisconnect) {
+  const statusCode = lastDisconnect?.error?.output?.statusCode;
+  const loggedOutCode = DisconnectReason?.loggedOut ?? 401;
+  const restartRequiredCode = DisconnectReason?.restartRequired ?? 515;
+
+  const isLoggedOut = statusCode === loggedOutCode || statusCode === 401;
+  const isRestartRequired = statusCode === restartRequiredCode || statusCode === 515;
+
+  if (reconnectTimeout) {
+    clearTimeout(reconnectTimeout);
+    reconnectTimeout = null;
+  }
+
+  if (isLoggedOut) {
+    console.warn('[WA BOT] WhatsApp session logged out / expired (HTTP 401). Purging stale session and requesting QR renewal...');
+    purgeWaSessionDirectory();
+
+    reconnectTimeout = setTimeout(() => {
+      console.log('[WA BOT] Initiating fresh WhatsApp Bot session for new QR Code generation...');
+      initWhatsappBot();
+    }, 1000);
+  } else if (isRestartRequired) {
+    console.log('[WA BOT] WhatsApp stream restart required (code 515). Reconnecting immediately with saved credentials...');
+    reconnectTimeout = setTimeout(() => {
+      initWhatsappBot();
+    }, 1000);
+  } else {
+    console.log(`[WA BOT] WhatsApp connection closed temporarily (code ${statusCode || 'unknown'}). Attempting reconnection...`);
+    reconnectTimeout = setTimeout(() => {
+      console.log('[WA BOT] Reconnecting WhatsApp Bot...');
+      initWhatsappBot();
+    }, 3000);
+  }
 }

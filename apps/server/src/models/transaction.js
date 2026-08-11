@@ -9,7 +9,7 @@ const transactionSchema = new mongoose.Schema({
   date: { type: Date, required: true, default: Date.now, index: true },
   source: { type: String, enum: ['web', 'whatsapp', 'receipt'], default: 'web' },
   receiptImageUrl: { type: String, default: null },
-  pocketId: { type: mongoose.Schema.Types.ObjectId, ref: 'Pocket', required: true, index: true },
+  pocketId: { type: mongoose.Schema.Types.ObjectId, ref: 'Pocket', default: null, index: true },
   labels: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Label', default: [] }],
   counterparty: { type: String, default: "" },
   paymentMethodId: { type: mongoose.Schema.Types.ObjectId, ref: 'PaymentMethod', default: null, index: true },

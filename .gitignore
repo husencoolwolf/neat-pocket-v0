@@ -62,3 +62,10 @@ apps/server/uploads/
 *.njsproj
 *.sln
 *.sw?
+
+
+# Graphify
+graphify-out/
+
+# Superpowers
+docs/
