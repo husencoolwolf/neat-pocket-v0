@@ -125,4 +125,25 @@ describe('apiFetch environment routing', () => {
     globalThis.fetch = originalFetch;
     globalThis.window = originalWindow;
   });
+
+  it('does not set Content-Type header when body is FormData', async () => {
+    const originalFetch = globalThis.fetch;
+    const originalWindow = globalThis.window;
+    globalThis.window = {};
+
+    const mockResponse = { ok: true, json: async () => ({ url: '/uploads/file.webp' }) };
+    globalThis.fetch = vi.fn().mockResolvedValue(mockResponse);
+
+    const formData = new FormData();
+    formData.append('file', new Blob(['test']), 'test.jpg');
+
+    await apiFetch('/api/upload', { method: 'POST', body: formData });
+
+    const fetchCall = globalThis.fetch.mock.calls[0];
+    const fetchHeaders = fetchCall[1].headers;
+    expect(fetchHeaders['Content-Type']).toBeUndefined();
+
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
+  });
 });

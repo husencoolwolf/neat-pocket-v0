@@ -10,6 +10,7 @@ import pocketRouter from './routes/pockets.js';
 import labelRouter from './routes/labels.js';
 import pmRouter from './routes/payment_methods.js';
 import uploadRouter from './routes/upload.js';
+import attachmentRouter from './routes/attachments.js';
 import { startCronJobs } from './cron/assetPriceCron.js';
 import { initWhatsappBot } from './services/whatsapp.service.js';
 
@@ -32,6 +33,7 @@ app.route('/api/pockets', pocketRouter);
 app.route('/api/labels', labelRouter);
 app.route('/api/payment-methods', pmRouter);
 app.route('/api/upload', uploadRouter);
+app.route('/api/attachments', attachmentRouter);
 
 const port = parseInt(process.env.PORT || '3001', 10);
 console.log(`Starting server on port ${port}...`);

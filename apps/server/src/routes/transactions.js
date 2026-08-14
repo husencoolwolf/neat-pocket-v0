@@ -4,13 +4,19 @@ import { requireAuth } from '../middlewares/auth.js';
 import { createTransaction, deleteTransaction } from '../services/finance.service.js';
 import { Transaction } from '../models/transaction.js';
 
-const txRouter = new Hono();
-txRouter.use('*', requireAuth);
+const transactionRouter = new Hono();
+transactionRouter.use('*', requireAuth);
 
-txRouter.get('/', async (c) => {
+/**
+ * Retrieves a paginated list of transactions for the authenticated user based on query parameters.
+ *
+ * @param {import('hono').Context} c - The Hono context object containing request query params and user state.
+ * @returns {Promise<Response>} JSON response containing transaction records array, current page, limit, and total count.
+ */
+transactionRouter.get('/', async (c) => {
   try {
     const userId = c.get('userId');
-    const page = parseInt(c.req.query('page') || '1', 10);
+    const page = Math.max(1, parseInt(c.req.query('page') || '1', 10) || 1);
     const limit = parseInt(c.req.query('limit') || '10', 10);
     const type = c.req.query('type');
     const category = c.req.query('category');
@@ -22,58 +28,85 @@ txRouter.get('/', async (c) => {
     if (category) filter.category = category;
     if (startDate || endDate) {
       filter.date = {};
-      if (startDate) filter.date.$gte = new Date(startDate);
-      if (endDate) filter.date.$lte = new Date(endDate);
+      if (startDate) {
+        filter.date.$gte = typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(startDate)
+          ? new Date(`${startDate}T00:00:00.000Z`)
+          : new Date(startDate);
+      }
+      if (endDate) {
+        filter.date.$lte = typeof endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(endDate)
+          ? new Date(`${endDate}T23:59:59.999Z`)
+          : new Date(endDate);
+      }
     }
 
-    const txs = await Transaction.find(filter)
+    const transactions = await Transaction.find(filter)
       .populate('pocketId')
       .populate('labels')
+      .populate('attachments')
       .sort({ date: -1 })
       .skip((page - 1) * limit)
       .limit(limit);
 
     const total = await Transaction.countDocuments(filter);
 
-    return c.json({ data: txs, page, limit, total });
-  } catch (e) {
-    return c.json({ error: e.message }, 500);
+    return c.json({ data: transactions, page, limit, total });
+  } catch (error) {
+    return c.json({ error: error.message }, 500);
   }
 });
 
-txRouter.post('/', async (c) => {
+/**
+ * Creates a new transaction for the authenticated user after validating required input fields.
+ *
+ * @param {import('hono').Context} c - The Hono context object containing request body payload and user state.
+ * @returns {Promise<Response>} JSON response containing the created transaction data (status 201) or error message (status 400).
+ */
+transactionRouter.post('/', async (c) => {
   try {
     const userId = c.get('userId');
     const body = await c.req.json();
-    if (!body.type || !body.amount || !body.category) {
+    if (!body.type || body.amount === undefined || body.amount === null || typeof body.amount !== 'number' || !body.category) {
       return c.json({ error: 'Missing type, amount, or category' }, 400);
     }
     const data = await createTransaction({ userId, ...body });
     return c.json(data, 201);
-  } catch (e) {
-    return c.json({ error: e.message }, 400);
+  } catch (error) {
+    return c.json({ error: error.message }, 400);
   }
 });
 
-txRouter.delete('/:id', async (c) => {
+/**
+ * Deletes a specific transaction belonging to the authenticated user by its ID.
+ *
+ * @param {import('hono').Context} c - The Hono context object containing path parameters and user state.
+ * @returns {Promise<Response>} JSON response containing the deletion result (status 200) or error message (status 400).
+ */
+transactionRouter.delete('/:id', async (c) => {
   try {
     const userId = c.get('userId');
     const id = c.req.param('id');
     const result = await deleteTransaction(id, userId);
     return c.json(result);
-  } catch (e) {
-    return c.json({ error: e.message }, 400);
+  } catch (error) {
+    return c.json({ error: error.message }, 400);
   }
 });
 
-txRouter.get('/summary', async (c) => {
+/**
+ * Calculates monthly financial summary (income, expense, saving, net) for the authenticated user.
+ *
+ * @param {import('hono').Context} c - The Hono context object containing optional month and year query parameters.
+ * @returns {Promise<Response>} JSON response with aggregated financial totals for the specified month (status 200 or 500).
+ */
+transactionRouter.get('/summary', async (c) => {
   try {
     const userId = c.get('userId');
     const month = parseInt(c.req.query('month') || new Date().getMonth() + 1, 10);
     const year = parseInt(c.req.query('year') || new Date().getFullYear(), 10);
 
     const start = new Date(year, month - 1, 1);
-    const end = new Date(year, month, 0, 23, 59, 59);
+    const end = new Date(year, month, 0, 23, 59, 59, 999);
 
     const userObjId = typeof userId === 'string' ? new mongoose.Types.ObjectId(userId) : userId;
 
@@ -98,9 +131,9 @@ txRouter.get('/summary', async (c) => {
     const net = summary.income - summary.expense - summary.saving;
 
     return c.json({ income: summary.income, expense: summary.expense, saving: summary.saving, net });
-  } catch (e) {
-    return c.json({ error: e.message }, 500);
+  } catch (error) {
+    return c.json({ error: error.message }, 500);
   }
 });
 
-export default txRouter;
+export default transactionRouter;

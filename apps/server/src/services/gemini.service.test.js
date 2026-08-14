@@ -150,7 +150,7 @@ describe('Gemini Receipt Parser - Main Orchestrator', () => {
     expect(result.confidence).toBe(0.8);
 
     expect(mockGenerateContent).toHaveBeenCalledWith({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.7-flash',
       contents: [
         {
           inlineData: {

@@ -81,4 +81,33 @@ describe('Finance & Pockets API routes integration', () => {
     expect(json.expense).toBe(0);
     expect(json.net).toBe(-5000);
   });
+
+  it('POST /api/transactions supports zero amount', async () => {
+    const res = await app.request('/api/transactions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`
+      },
+      body: JSON.stringify({
+        type: 'expense',
+        amount: 0,
+        category: 'Free Promo'
+      })
+    });
+    expect(res.status).toBe(201);
+    const json = await res.json();
+    expect(json.transaction.amount).toBe(0);
+  });
+
+  it('GET /api/transactions filters by date boundary including endDate end-of-day', async () => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const res = await app.request(`/api/transactions?startDate=${todayStr}&endDate=${todayStr}`, {
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.data.length).toBeGreaterThan(0);
+  });
 });
+

@@ -7,18 +7,26 @@
   let isUploading = false;
   let selectedFile = null;
 
-  let quickTx = {
-    type: 'expense',
-    amount: '',
-    category: 'Makan',
-    note: '',
-    pocketId: '',
-    labels: [],
-    counterparty: '',
-    paymentMethodId: '',
-    location: '',
-    date: new Date().toISOString().substring(0, 16)
-  };
+  /**
+   * Generates a fresh default state for quick transaction creation form.
+   * @returns {Object} Initial quick transaction object.
+   */
+  function createDefaultQuickTx() {
+    return {
+      type: 'expense',
+      amount: '',
+      category: 'Makan',
+      note: '',
+      pocketId: '',
+      labels: [],
+      counterparty: '',
+      paymentMethodId: '',
+      location: '',
+      date: new Date().toISOString().substring(0, 16)
+    };
+  }
+
+  let quickTx = createDefaultQuickTx();
 
   let categories = {
     income: ['Gaji', 'Bonus', 'Investasi', 'Lainnya'],
@@ -28,10 +36,15 @@
 
   $: selectedCategories = categories[quickTx.type];
 
+  /**
+   * Submits the quick transaction form, uploading attachment if provided,
+   * sending transaction POST request, resetting form state, and refreshing data.
+   * @returns {Promise<void>}
+   */
   async function handleQuickTx() {
     if (!quickTx.amount || !quickTx.category) return;
     try {
-      let attachmentUrl = null;
+      let attachmentId = null;
       if (selectedFile) {
         isUploading = true;
         const formData = new FormData();
@@ -40,7 +53,7 @@
           method: 'POST',
           body: formData
         });
-        attachmentUrl = uploadRes.url;
+        attachmentId = uploadRes?.data?._id || uploadRes?._id;
         isUploading = false;
       }
 
@@ -57,22 +70,11 @@
           paymentMethodId: quickTx.paymentMethodId || null,
           location: quickTx.location || null,
           date: quickTx.date ? new Date(quickTx.date) : new Date(),
-          attachments: attachmentUrl ? [attachmentUrl] : []
+          attachments: attachmentId ? [attachmentId] : []
         })
       });
 
-      quickTx = {
-        type: 'expense',
-        amount: '',
-        category: 'Makan',
-        note: '',
-        pocketId: '',
-        labels: [],
-        counterparty: '',
-        paymentMethodId: '',
-        location: '',
-        date: new Date().toISOString().substring(0, 16)
-      };
+      quickTx = createDefaultQuickTx();
       selectedFile = null;
       showQuickAddModal = false;
       await invalidateAll();
@@ -82,8 +84,28 @@
     }
   }
 
+  /**
+   * Formats a numeric value into Indonesian Rupiah currency format.
+   * @param {number} amount - Numeric amount to format.
+   * @returns {string} Formatted IDR currency string.
+   */
   function formatIdr(amount) {
     return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(amount);
+  }
+
+  /**
+   * Constructs view URL for a given attachment object or string identifier.
+   * @param {Object|string|null} att - Attachment object or ID string.
+   * @returns {string} Viewable URL for attachment.
+   */
+  function getAttachmentViewUrl(att) {
+    if (!att) return '';
+    if (typeof att === 'object' && att._id) return `/api/attachments/${att._id}/view`;
+    if (typeof att === 'string') {
+      if (att.startsWith('/') || att.startsWith('http')) return att;
+      return `/api/attachments/${att}/view`;
+    }
+    return '';
   }
 </script>
 
@@ -124,8 +146,9 @@
         <div class="p-4 flex items-center justify-between hover:bg-slate-900/20 transition-colors">
           <div class="flex items-center gap-3">
             {#if tx.attachments && tx.attachments.length > 0}
-              <a href={tx.attachments[0]} target="_blank" class="w-10 h-10 rounded-xl bg-slate-800 overflow-hidden border border-slate-700 flex-shrink-0">
-                <img src={tx.attachments[0]} alt="Attachment" class="w-full h-full object-cover" />
+              {@const imgUrl = getAttachmentViewUrl(tx.attachments[0])}
+              <a href={imgUrl} target="_blank" class="w-10 h-10 rounded-xl bg-slate-800 overflow-hidden border border-slate-700 flex-shrink-0">
+                <img src={imgUrl} alt="Attachment" class="w-full h-full object-cover" />
               </a>
             {:else}
               <div class="w-10 h-10 rounded-xl bg-slate-800/80 flex items-center justify-center text-slate-400 flex-shrink-0">
@@ -159,6 +182,7 @@
     on:click={() => (showQuickAddModal = true)}
     class="fixed bottom-6 left-6 z-40 flex items-center justify-center w-14 h-14 bg-gradient-to-tr from-indigo-600 to-violet-500 hover:from-indigo-500 hover:to-violet-400 text-white rounded-full shadow-xl shadow-indigo-600/30 hover:scale-110 active:scale-95 transition-all duration-200 group"
     title="Tambah Transaksi"
+    aria-label="Tambah Transaksi"
   >
     <svg xmlns="http://www.w3.org/2000/svg" class="w-7 h-7 group-hover:rotate-90 transition-transform duration-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4" />
@@ -174,14 +198,14 @@
             <h3 class="text-xl font-bold font-heading text-slate-100">Catat Transaksi</h3>
             <p class="text-xs text-slate-400">Tambah pengeluaran, pemasukan, atau tabungan baru</p>
           </div>
-          <button type="button" on:click={() => showQuickAddModal = false} class="text-slate-400 hover:text-slate-200 p-2 rounded-xl hover:bg-slate-800 transition-colors">
+          <button type="button" on:click={() => showQuickAddModal = false} aria-label="Tutup modal" class="text-slate-400 hover:text-slate-200 p-2 rounded-xl hover:bg-slate-800 transition-colors">
             ✕
           </button>
         </div>
 
         <form on:submit|preventDefault={handleQuickTx} class="space-y-4">
           <div>
-            <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Tipe Transaksi</label>
+            <span class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Tipe Transaksi</span>
             <div class="grid grid-cols-3 gap-2 bg-slate-950 p-1.5 rounded-xl border border-slate-800">
               <button type="button" class="py-2 text-xs font-semibold rounded-lg transition-all {quickTx.type === 'expense' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' : 'text-slate-400 hover:text-slate-200'}" on:click={() => { quickTx.type = 'expense'; quickTx.category = categories.expense[0]; }}>Pengeluaran</button>
               <button type="button" class="py-2 text-xs font-semibold rounded-lg transition-all {quickTx.type === 'income' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'text-slate-400 hover:text-slate-200'}" on:click={() => { quickTx.type = 'income'; quickTx.category = categories.income[0]; }}>Pemasukan</button>
@@ -249,7 +273,7 @@
           </div>
 
           <div>
-            <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-labels">Labels</label>
+            <span class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Labels</span>
             <div class="flex flex-wrap gap-2 max-h-24 overflow-y-auto bg-slate-950 p-2.5 rounded-xl border border-slate-800">
               {#each data.labels as label}
                 <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer bg-slate-900 border border-slate-800 px-2 py-1 rounded-lg">

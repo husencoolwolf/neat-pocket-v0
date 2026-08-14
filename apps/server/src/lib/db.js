@@ -6,8 +6,9 @@ export async function connectDB() {
   if (mongoose.connection.readyState >= 1) return;
   
   let uri = process.env.MONGODB_URI || 'mongodb://localhost:27017/neat_pocket';
+  const isTestEnvironment = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
   
-  if (process.env.NODE_ENV === 'test') {
+  if (isTestEnvironment) {
     uri = process.env.MONGODB_URI_TEST || 'mongodb://localhost:27017/neat_pocket_test';
   }
   

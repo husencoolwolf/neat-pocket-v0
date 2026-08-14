@@ -5,13 +5,15 @@ export async function apiFetch(url, options = {}, cookies = null) {
   const apiURL = PUBLIC_API_URL || 'http://localhost:3001';
   const isServer = typeof window === 'undefined';
   
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+
   if (isServer) {
     // Server-side loader execution: Fetch directly from Hono API using token
     const cleanUrl = url.startsWith('/') ? url : `/${url}`;
-    const headers = {
-      'Content-Type': 'application/json',
-      ...options.headers
-    };
+    const headers = { ...options.headers };
+    if (!isFormData && !headers['Content-Type']) {
+      headers['Content-Type'] = 'application/json';
+    }
     
     if (cookies) {
       const accessToken = cookies.get('accessToken');
@@ -46,10 +48,10 @@ export async function apiFetch(url, options = {}, cookies = null) {
       proxyPath = `/api${url.startsWith('/') ? url : `/${url}`}`;
     }
     
-    const headers = {
-      'Content-Type': 'application/json',
-      ...options.headers
-    };
+    const headers = { ...options.headers };
+    if (!isFormData && !headers['Content-Type']) {
+      headers['Content-Type'] = 'application/json';
+    }
     
     try {
       const res = await fetch(proxyPath, {

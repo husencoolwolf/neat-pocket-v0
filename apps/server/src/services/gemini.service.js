@@ -141,7 +141,7 @@ export async function parseReceiptImage(buffer, mimeType) {
   const prompt = generatePromptForReceiptParsing();
   const base64Data = buffer.toString('base64');
 
-  const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+  const models = ['gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-2.5-flash'];
   let lastError = null;
 
   for (const modelName of models) {

@@ -26,11 +26,15 @@ describe('dashboard loader', () => {
     const mockSummary = { income: 100, expense: 50, saving: 50, net: 50 };
     const mockPockets = { data: [{ id: 'p1', name: 'Pocket 1' }] };
     const mockTransactions = { data: [{ id: 't1', amount: 10 }] };
+    const mockLabels = { data: [{ id: 'l1', name: 'Label 1' }] };
+    const mockPm = { data: [{ id: 'pm1', name: 'Cash' }] };
 
     apiFetch.mockImplementation(async (url) => {
       if (url.includes('/summary')) return mockSummary;
       if (url.includes('/pockets')) return mockPockets;
       if (url.includes('/transactions')) return mockTransactions;
+      if (url.includes('/labels')) return mockLabels;
+      if (url.includes('/payment-methods')) return mockPm;
       return null;
     });
 
@@ -39,9 +43,11 @@ describe('dashboard loader', () => {
     expect(result).toEqual({
       summary: mockSummary,
       pockets: mockPockets.data,
-      recentTransactions: mockTransactions.data
+      recentTransactions: mockTransactions.data,
+      labels: mockLabels.data,
+      paymentMethods: mockPm.data
     });
-    expect(apiFetch).toHaveBeenCalledTimes(3);
+    expect(apiFetch).toHaveBeenCalledTimes(5);
   });
 
   it('delegates to handleLoadError when apiFetch throws an error', async () => {
@@ -51,7 +57,9 @@ describe('dashboard loader', () => {
     const defaultData = {
       summary: { income: 0, expense: 0, saving: 0, net: 0 },
       pockets: [],
-      recentTransactions: []
+      recentTransactions: [],
+      labels: [],
+      paymentMethods: []
     };
 
     const expectedFallback = { ...defaultData, error: true };
