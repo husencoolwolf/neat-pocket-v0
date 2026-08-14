@@ -1,5 +1,47 @@
-import { describe, it, expect, afterAll } from 'vitest';
-import { resolveWaJid, setSockForTesting, getPhoneJidFromLid, getBotPhone, purgeWaSessionDirectory, handleWaDisconnection } from './whatsapp.service.js';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import mongoose from 'mongoose';
+import { connectDB, disconnectDB } from '../lib/db.js';
+import { User } from '../models/user.js';
+import { Pocket } from '../models/pocket.js';
+import { WASession } from '../models/wa_session.js';
+import { Transaction } from '../models/transaction.js';
+import { Attachment } from '../models/attachment.js';
+import { 
+  resolveWaJid, 
+  setSockForTesting, 
+  getPhoneJidFromLid, 
+  getBotPhone, 
+  purgeWaSessionDirectory, 
+  handleWaDisconnection,
+  processImageMessage,
+  handleActiveSession,
+  getCleanJid,
+  handleIncomingMessage
+} from './whatsapp.service.js';
+import { optimizeAndSaveImage } from './image.service.js';
+import { parseReceiptImage } from './gemini.service.js';
+
+// Mock dependencies
+vi.mock('./image.service.js', () => ({
+  optimizeAndSaveImage: vi.fn()
+}));
+
+vi.mock('./gemini.service.js', () => ({
+  parseReceiptImage: vi.fn()
+}));
+
+vi.mock('@whiskeysockets/baileys', async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    downloadContentFromMessage: vi.fn().mockImplementation(() => {
+      return (async function* () {
+        yield Buffer.from('dummy-image-data');
+      })();
+    })
+  };
+});
+
 
 describe('WhatsApp Service Unit Tests', () => {
   const originalEnv = process.env.NODE_ENV;
@@ -187,6 +229,416 @@ describe('WhatsApp Service Unit Tests', () => {
         }
       };
       expect(() => handleWaDisconnection(lastDisconnect)).not.toThrow();
+    });
+
+    it('getCleanJid strips companion device suffixes correctly', () => {
+      expect(getCleanJid('628123456789:1@s.whatsapp.net')).toBe('628123456789@s.whatsapp.net');
+      expect(getCleanJid('263371689615545:4@lid')).toBe('263371689615545@lid');
+      expect(getCleanJid('628123456789@s.whatsapp.net')).toBe('628123456789@s.whatsapp.net');
+      expect(getCleanJid('')).toBe('');
+      expect(getCleanJid(null)).toBe('');
+    });
+  });
+});
+
+describe('WhatsApp Integration Tests with Mocks', () => {
+  let user;
+  let pocket1;
+  let pocket2;
+  let mockSock;
+  let sentMessages = [];
+
+  beforeAll(async () => {
+    await connectDB();
+    mockSock = {
+      sendMessage: vi.fn().mockImplementation(async (jid, content) => {
+        sentMessages.push({ jid, content });
+        return { key: { id: 'mock-msg-id' } };
+      })
+    };
+    setSockForTesting(mockSock);
+  });
+
+  afterAll(async () => {
+    await User.deleteMany({});
+    await Pocket.deleteMany({});
+    await WASession.deleteMany({});
+    await Transaction.deleteMany({});
+    await Attachment.deleteMany({});
+    await disconnectDB();
+  });
+
+  beforeEach(async () => {
+    process.env.NODE_ENV = 'test';
+    setSockForTesting(null);
+    setSockForTesting(mockSock);
+    vi.clearAllMocks();
+    sentMessages = [];
+    await User.deleteMany({});
+    await Pocket.deleteMany({});
+    await WASession.deleteMany({});
+    await Transaction.deleteMany({});
+    await Attachment.deleteMany({});
+
+    user = new User({ 
+      name: 'John Doe', 
+      email: 'john@example.com', 
+      phone: '628123456789',
+      waJid: '628123456789@s.whatsapp.net',
+      waVerified: true 
+    });
+    await user.save();
+
+    pocket1 = new Pocket({
+      userId: user._id,
+      name: 'Pocket Makanan',
+      kind: 'cash',
+      currentBalance: 500000
+    });
+    await pocket1.save();
+
+    pocket2 = new Pocket({
+      userId: user._id,
+      name: 'Pocket Transport',
+      kind: 'cash',
+      currentBalance: 300000
+    });
+    await pocket2.save();
+  });
+
+  it('processImageMessage optimizes, saves image, parses with Gemini, and saves pending_confirm session', async () => {
+    const mockAttachmentId = new mongoose.Types.ObjectId();
+    optimizeAndSaveImage.mockResolvedValue({
+      attachment: { _id: mockAttachmentId },
+      storedFilename: 'receipt_optimized.webp',
+      url: `/api/attachments/${mockAttachmentId}/view`
+    });
+
+    parseReceiptImage.mockResolvedValue({
+      merchant: 'Alfamart',
+      amount: 25000,
+      category: 'Belanja',
+      date: '2026-08-15'
+    });
+
+    const imageMsg = {
+      mimetype: 'image/jpeg',
+      caption: 'Alfamart receipt'
+    };
+
+    await processImageMessage('628123456789@s.whatsapp.net', user, '628123456789', imageMsg);
+
+    // Verify optimizeAndSaveImage call
+    expect(optimizeAndSaveImage).toHaveBeenCalledWith(expect.any(Buffer), 'receipt.jpg', user._id);
+
+    // Verify session creation
+    const session = await WASession.findOne({ userId: user._id });
+    expect(session).toBeDefined();
+    expect(session.state).toBe('pending_confirm');
+    expect(session.pendingData.amount).toBe(25000);
+    expect(session.pendingData.attachments[0].toString()).toBe(mockAttachmentId.toString());
+    expect(session.pendingData.pocketChoices).toHaveLength(2);
+    expect(session.pendingData.pocketChoices[0].name).toBe('Pocket Makanan');
+    expect(session.pendingData.pocketChoices[1].name).toBe('Pocket Transport');
+
+    // Verify sendMessage calls
+    expect(sentMessages).toHaveLength(2);
+    expect(sentMessages[0].content.text).toContain('Memproses struk belanja Anda');
+    expect(sentMessages[1].content.text).toContain('Alfamart');
+    expect(sentMessages[1].content.text).toContain('Pocket Makanan');
+    expect(sentMessages[1].content.text).toContain('Pocket Transport');
+    expect(sentMessages[1].content.text).toContain('SIMPAN');
+  });
+
+  it('processImageMessage falls back to pending_manual_amount if Gemini fails', async () => {
+    const mockAttachmentId = new mongoose.Types.ObjectId();
+    optimizeAndSaveImage.mockResolvedValue({
+      attachment: { _id: mockAttachmentId },
+      storedFilename: 'receipt_optimized.webp',
+      url: `/api/attachments/${mockAttachmentId}/view`
+    });
+
+    parseReceiptImage.mockRejectedValue(new Error('Gemini API Error'));
+
+    const imageMsg = {
+      mimetype: 'image/jpeg',
+      caption: 'Alfamart receipt'
+    };
+
+    await processImageMessage('628123456789@s.whatsapp.net', user, '628123456789', imageMsg);
+
+    // Verify session creation
+    const session = await WASession.findOne({ userId: user._id });
+    expect(session).toBeDefined();
+    expect(session.state).toBe('pending_manual_amount');
+    expect(session.pendingData.attachments[0].toString()).toBe(mockAttachmentId.toString());
+
+    // Verify messages sent
+    expect(sentMessages).toHaveLength(2);
+    expect(sentMessages[1].content.text).toContain('Gagal menganalisis struk otomatis');
+    expect(sentMessages[1].content.text).toContain('total nominal belanja');
+  });
+
+  it('handleActiveSession in pending_manual_amount transitions to pending_confirm when receiving valid amount', async () => {
+    const mockAttachmentId = new mongoose.Types.ObjectId();
+    const session = new WASession({
+      userId: user._id,
+      phone: '628123456789',
+      state: 'pending_manual_amount',
+      pendingData: {
+        receiptImageUrl: '/uploads/abc.webp',
+        note: 'Struk Belanja (Manual)',
+        attachments: [mockAttachmentId]
+      },
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000)
+    });
+    await session.save();
+
+    await handleActiveSession('628123456789@s.whatsapp.net', user, '50000', session);
+
+    // Check transitioned session
+    const updatedSession = await WASession.findOne({ userId: user._id });
+    expect(updatedSession).toBeDefined();
+    expect(updatedSession.state).toBe('pending_confirm');
+    expect(updatedSession.pendingData.amount).toBe(50000);
+    expect(updatedSession.pendingData.attachments[0].toString()).toBe(mockAttachmentId.toString());
+    expect(updatedSession.pendingData.pocketChoices).toHaveLength(2);
+
+    // Check message sent
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0].content.text).toContain('Total Belanja: *Rp 50.000*');
+    expect(sentMessages[0].content.text).toContain('Pocket Makanan');
+    expect(sentMessages[0].content.text).toContain('Pocket Transport');
+  });
+
+  it('handleActiveSession in pending_manual_amount sends error message if amount is invalid', async () => {
+    const session = new WASession({
+      userId: user._id,
+      phone: '628123456789',
+      state: 'pending_manual_amount',
+      pendingData: {
+        receiptImageUrl: '/uploads/abc.webp',
+        note: 'Struk Belanja (Manual)',
+        attachments: []
+      },
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000)
+    });
+    await session.save();
+
+    await handleActiveSession('628123456789@s.whatsapp.net', user, 'not-an-amount', session);
+
+    // Verify session unchanged
+    const updatedSession = await WASession.findOne({ userId: user._id });
+    expect(updatedSession).toBeDefined();
+    expect(updatedSession.state).toBe('pending_manual_amount');
+
+    // Verify error message
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0].content.text).toContain('Nominal tidak valid');
+  });
+
+  it('handleActiveSession in pending_confirm creates transaction with pocketId null when replying SIMPAN', async () => {
+    const mockAttachmentId = new mongoose.Types.ObjectId();
+    const session = new WASession({
+      userId: user._id,
+      phone: '628123456789',
+      state: 'pending_confirm',
+      pendingData: {
+        type: 'expense',
+        amount: 45000,
+        category: 'Belanja',
+        note: 'Supermarket purchase',
+        date: new Date(),
+        receiptImageUrl: '/uploads/abc.webp',
+        attachments: [mockAttachmentId],
+        pocketChoices: [
+          { id: pocket1._id.toString(), name: 'Pocket Makanan' },
+          { id: pocket2._id.toString(), name: 'Pocket Transport' }
+        ]
+      },
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000)
+    });
+    await session.save();
+
+    await handleActiveSession('628123456789@s.whatsapp.net', user, 'SIMPAN', session);
+
+    // Verify session is deleted
+    const updatedSession = await WASession.findOne({ userId: user._id });
+    expect(updatedSession).toBeNull();
+
+    // Verify transaction created
+    const txs = await Transaction.find({ userId: user._id });
+    expect(txs).toHaveLength(1);
+    expect(txs[0].amount).toBe(45000);
+    expect(txs[0].pocketId).toBeNull();
+    expect(txs[0].attachments[0].toString()).toBe(mockAttachmentId.toString());
+
+    // Verify success message
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0].content.text).toContain('Tersimpan');
+    expect(sentMessages[0].content.text).toContain('Rp 45.000');
+  });
+
+  it('handleActiveSession in pending_confirm creates transaction with selected pocket when replying choice number', async () => {
+    const mockAttachmentId = new mongoose.Types.ObjectId();
+    const session = new WASession({
+      userId: user._id,
+      phone: '628123456789',
+      state: 'pending_confirm',
+      pendingData: {
+        type: 'expense',
+        amount: 45000,
+        category: 'Belanja',
+        note: 'Supermarket purchase',
+        date: new Date(),
+        receiptImageUrl: '/uploads/abc.webp',
+        attachments: [mockAttachmentId],
+        pocketChoices: [
+          { id: pocket1._id.toString(), name: 'Pocket Makanan' },
+          { id: pocket2._id.toString(), name: 'Pocket Transport' }
+        ]
+      },
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000)
+    });
+    await session.save();
+
+    await handleActiveSession('628123456789@s.whatsapp.net', user, '2', session);
+
+    // Verify session is deleted
+    const updatedSession = await WASession.findOne({ userId: user._id });
+    expect(updatedSession).toBeNull();
+
+    // Verify transaction created
+    const txs = await Transaction.find({ userId: user._id });
+    expect(txs).toHaveLength(1);
+    expect(txs[0].amount).toBe(45000);
+    expect(txs[0].pocketId.toString()).toBe(pocket2._id.toString());
+    expect(txs[0].attachments[0].toString()).toBe(mockAttachmentId.toString());
+
+    // Pocket balance should be updated
+    const updatedPocket2 = await Pocket.findById(pocket2._id);
+    expect(updatedPocket2.currentBalance).toBe(255000);
+
+    // Verify success message
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0].content.text).toContain('Tersimpan');
+    expect(sentMessages[0].content.text).toContain('ke pocket *Pocket Transport*');
+  });
+
+  it('handleActiveSession in pending_confirm sends validation error on invalid input', async () => {
+    const session = new WASession({
+      userId: user._id,
+      phone: '628123456789',
+      state: 'pending_confirm',
+      pendingData: {
+        type: 'expense',
+        amount: 45000,
+        category: 'Belanja',
+        note: 'Supermarket purchase',
+        date: new Date(),
+        receiptImageUrl: '/uploads/abc.webp',
+        attachments: [],
+        pocketChoices: [
+          { id: pocket1._id.toString(), name: 'Pocket Makanan' },
+          { id: pocket2._id.toString(), name: 'Pocket Transport' }
+        ]
+      },
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000)
+    });
+    await session.save();
+
+    await handleActiveSession('628123456789@s.whatsapp.net', user, 'invalid-choice', session);
+
+    // Verify session is still pending_confirm
+    const updatedSession = await WASession.findOne({ userId: user._id });
+    expect(updatedSession).toBeDefined();
+    expect(updatedSession.state).toBe('pending_confirm');
+
+    // Verify validation error message sent
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0].content.text).toContain('Pilihan tidak valid. Silakan balas dengan angka 1 sampai 2');
+  });
+
+  describe('.verify OTP Verification Security tests', () => {
+    it('successfully verifies user when sender JID matches the registered user phone', async () => {
+      // 1. Create a pending user
+      const pendingUser = new User({
+        name: 'Pending User',
+        email: 'pending@example.com',
+        phone: '628999999999',
+        otpCode: '123456',
+        otpExpires: new Date(Date.now() + 10 * 60 * 1000), // expires in 10m
+        waVerified: false
+      });
+      await pendingUser.save();
+
+      // 2. Mock incoming message from matching JID '628999999999@s.whatsapp.net'
+      const m = {
+        type: 'notify',
+        messages: [{
+          key: {
+            remoteJid: '628999999999@s.whatsapp.net',
+            fromMe: false
+          },
+          message: {
+            conversation: '.verify 123456'
+          }
+        }]
+      };
+
+      // 3. Call handleIncomingMessage
+      await handleIncomingMessage(m);
+
+      // 4. Verify user is now verified
+      const updatedUser = await User.findOne({ email: 'pending@example.com' });
+      expect(updatedUser.waVerified).toBe(true);
+      expect(updatedUser.otpCode).toBeNull();
+      expect(updatedUser.waJid).toBe('628999999999@s.whatsapp.net');
+
+      // 5. Verify success message was sent
+      expect(sentMessages).toHaveLength(1);
+      expect(sentMessages[0].jid).toBe('628999999999@s.whatsapp.net');
+      expect(sentMessages[0].content.text).toContain('berhasil terhubung');
+    });
+
+    it('rejects OTP verification if sender JID does not match the registered user phone JID', async () => {
+      // 1. Create a pending user
+      const pendingUser = new User({
+        name: 'Pending User 2',
+        email: 'pending2@example.com',
+        phone: '628999999999',
+        otpCode: '654321',
+        otpExpires: new Date(Date.now() + 10 * 60 * 1000),
+        waVerified: false
+      });
+      await pendingUser.save();
+
+      // 2. Mock incoming message from mismatch JID '628111111111@s.whatsapp.net'
+      const m = {
+        type: 'notify',
+        messages: [{
+          key: {
+            remoteJid: '628111111111@s.whatsapp.net',
+            fromMe: false
+          },
+          message: {
+            conversation: '.verify 654321'
+          }
+        }]
+      };
+
+      // 3. Call handleIncomingMessage
+      await handleIncomingMessage(m);
+
+      // 4. Verify user is STILL unverified (account takeover rejected)
+      const updatedUser = await User.findOne({ email: 'pending2@example.com' });
+      expect(updatedUser.waVerified).toBe(false);
+      expect(updatedUser.otpCode).toBe('654321');
+
+      // 5. Verify rejection message was sent to the attacker JID
+      expect(sentMessages).toHaveLength(1);
+      expect(sentMessages[0].jid).toBe('628111111111@s.whatsapp.net');
+      expect(sentMessages[0].content.text).toContain('OTP tidak valid atau sudah kedaluwarsa');
     });
   });
 });

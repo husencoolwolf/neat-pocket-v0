@@ -3,6 +3,7 @@ import qrcode from 'qrcode-terminal';
 import path from 'path';
 import fs from 'fs';
 import pino from 'pino';
+import mongoose from 'mongoose';
 import { User } from '../models/user.js';
 import { Transaction } from '../models/transaction.js';
 import { Pocket } from '../models/pocket.js';
@@ -13,7 +14,17 @@ import { optimizeAndSaveImage } from './image.service.js';
 import { createTransaction } from './finance.service.js';
 import { USyncQuery } from '@whiskeysockets/baileys/lib/WAUSync/USyncQuery.js';
 import { USyncUser } from '@whiskeysockets/baileys/lib/WAUSync/USyncUser.js';
-import { cwd } from 'process';
+
+/**
+ * Strips companion device suffix and returns the base JID.
+ * @param {string} jid - The JID to clean.
+ * @returns {string} The cleaned base JID.
+ */
+export function getCleanJid(jid) {
+  if (!jid) return '';
+  const [user, domain] = jid.split('@');
+  return domain ? `${user.split(':')[0]}@${domain}` : user.split(':')[0];
+}
 
 let sock = null;
 let reconnectTimeout = null;
@@ -101,7 +112,7 @@ export async function initWhatsappBot() {
     try {
       const rawPhone = jid.split('@')[0];
       const phone = normalizePhoneNumber(rawPhone);
-      const cleanLid = lid.split(':')[0];
+      const cleanLid = getCleanJid(lid);
       
       const user = await User.findOne({ phone });
       if (user) {
@@ -206,7 +217,7 @@ export async function sendOtpToWhatsapp(phone, otp) {
  * Matches sender JID, checks verification status, routes states or parses text commands.
  * @param {object} m - Message upsert payload from Baileys.
  */
-async function handleIncomingMessage(m) {
+export async function handleIncomingMessage(m) {
   if (m.type !== 'notify') return;
   const message = m.messages[0];
   console.log('[WA BOT] Incoming message event:');
@@ -234,7 +245,7 @@ async function handleIncomingMessage(m) {
   }
 
   // Strip companion device suffix (e.g., :1, :2) and domain
-  const cleanJid = senderJid.split(':')[0];
+  const cleanJid = getCleanJid(senderJid);
   const rawPhone = cleanJid.split('@')[0];
   const phone = normalizePhoneNumber(rawPhone);
   console.log('[WA BOT] Normalized phone:', phone);
@@ -281,7 +292,8 @@ async function handleIncomingMessage(m) {
       await sock.sendMessage(senderJid, { text: 'Format salah. Gunakan: *.verify [6-digit-otp]*' });
       return;
     }
-    const pendingUser = await User.findOne({ otpCode: otp, otpExpires: { $gt: new Date() } });
+    const senderPhone = phone;
+    const pendingUser = await User.findOne({ otpCode: otp, phone: senderPhone, otpExpires: { $gt: new Date() } });
     if (!pendingUser) {
       await sock.sendMessage(senderJid, { text: '❌ Kode OTP tidak valid atau sudah kedaluwarsa. Silakan minta kode baru dari aplikasi web.' });
       return;
@@ -308,7 +320,7 @@ async function handleIncomingMessage(m) {
   }
 
   // State Machine routing
-  const activeSession = await WASession.findOne({ userId: user._id, phone });
+  const activeSession = await WASession.findOne({ userId: user._id, phone, expiresAt: { $gt: new Date() } });
   if (activeSession) {
     await handleActiveSession(senderJid, user, body, activeSession);
     return;
@@ -332,7 +344,7 @@ async function handleIncomingMessage(m) {
  * @param {string} body - The message content.
  * @param {object} session - The active WASession document.
  */
-async function handleActiveSession(senderJid, user, body, session) {
+export async function handleActiveSession(senderJid, user, body, session) {
   const input = body.trim();
   const inputUpper = input.toUpperCase();
 
@@ -343,20 +355,50 @@ async function handleActiveSession(senderJid, user, body, session) {
   }
 
   if (session.state === 'pending_confirm') {
+    const pocketChoices = session.pendingData.pocketChoices || [];
+    const choice = parseInt(input, 10);
+
     if (inputUpper === 'SIMPAN') {
       const tx = await createTransaction({
         userId: user._id,
-        ...session.pendingData,
+        type: session.pendingData.type || 'expense',
+        amount: session.pendingData.amount,
+        category: session.pendingData.category,
+        note: session.pendingData.note,
+        date: session.pendingData.date,
+        receiptImageUrl: session.pendingData.receiptImageUrl,
+        attachments: session.pendingData.attachments || [],
+        pocketId: null,
         source: 'whatsapp'
       });
       await WASession.findByIdAndDelete(session._id);
       await sock.sendMessage(senderJid, {
         text: `✅ Tersimpan! Pengeluaran Rp ${tx.transaction.amount.toLocaleString('id-ID')} di ${tx.transaction.category} (${tx.transaction.note || ''}).`
       });
-    } else {
-      await sock.sendMessage(senderJid, {
-        text: 'Silakan balas *SIMPAN* untuk menyimpan transaksi, atau *BATAL* untuk membatalkan.'
+    } else if (!isNaN(choice) && choice >= 1 && choice <= pocketChoices.length) {
+      const selectedPocket = pocketChoices[choice - 1];
+      const tx = await createTransaction({
+        userId: user._id,
+        type: session.pendingData.type || 'expense',
+        amount: session.pendingData.amount,
+        category: session.pendingData.category,
+        note: session.pendingData.note,
+        date: session.pendingData.date,
+        receiptImageUrl: session.pendingData.receiptImageUrl,
+        attachments: session.pendingData.attachments || [],
+        pocketId: selectedPocket.id,
+        source: 'whatsapp'
       });
+      await WASession.findByIdAndDelete(session._id);
+      await sock.sendMessage(senderJid, {
+        text: `✅ Tersimpan! Pengeluaran Rp ${tx.transaction.amount.toLocaleString('id-ID')} di ${tx.transaction.category} (${tx.transaction.note || ''}) ke pocket *${selectedPocket.name}*.`
+      });
+    } else {
+      let errorMsg = 'Silakan balas *SIMPAN* untuk menyimpan transaksi, atau *BATAL* untuk membatalkan.';
+      if (pocketChoices.length > 0) {
+        errorMsg = `⚠️ Pilihan tidak valid. Silakan balas dengan angka 1 sampai ${pocketChoices.length}, atau balas *SIMPAN* untuk menyimpan tanpa pocket, atau *BATAL*.`;
+      }
+      await sock.sendMessage(senderJid, { text: errorMsg });
     }
     return;
   }
@@ -399,19 +441,32 @@ async function handleActiveSession(senderJid, user, body, session) {
       return;
     }
 
-    const tx = await createTransaction({
-      userId: user._id,
+    const pockets = await Pocket.find({ userId: user._id });
+    const pocketChoices = pockets.map(p => ({ id: p._id.toString(), name: p.name }));
+
+    session.state = 'pending_confirm';
+    session.pendingData = {
       type: 'expense',
       amount,
       category: 'Lainnya',
       note: session.pendingData.note || 'Struk Belanja (Manual)',
       receiptImageUrl: session.pendingData.receiptImageUrl,
-      source: 'whatsapp'
-    });
+      attachments: session.pendingData.attachments || [],
+      pocketChoices
+    };
+    await session.save();
 
-    await WASession.findByIdAndDelete(session._id);
+    let pocketInstructions = '';
+    if (pocketChoices.length > 0) {
+      pocketInstructions = '\n\nPilih Pocket untuk mencatat pengeluaran ini:\n' +
+        pocketChoices.map((p, idx) => `${idx + 1}. ${p.name}`).join('\n') +
+        '\n\nKetik angka pilihan (contoh: *1*), atau balas *SIMPAN* jika tidak ingin menggunakan pocket, atau balas *BATAL* untuk membatalkan.';
+    } else {
+      pocketInstructions = '\n\nBalas *SIMPAN* untuk menyimpan transaksi, atau *BATAL* untuk membatalkan.';
+    }
+
     await sock.sendMessage(senderJid, {
-      text: `✅ Tersimpan! Pengeluaran Rp ${amount.toLocaleString('id-ID')} di Lainnya (${session.pendingData.note || 'Struk Belanja'}).`
+      text: `💰 Total Belanja: *Rp ${amount.toLocaleString('id-ID')}*${pocketInstructions}`
     });
     return;
   }
@@ -424,7 +479,7 @@ async function handleActiveSession(senderJid, user, body, session) {
  * @param {string} phone - User's normalized phone number.
  * @param {object} imageMsg - The Baileys imageMessage object.
  */
-async function processImageMessage(senderJid, user, phone, imageMsg) {
+export async function processImageMessage(senderJid, user, phone, imageMsg) {
   await sock.sendMessage(senderJid, { text: '🔄 Memproses struk belanja Anda dengan Gemini AI...' });
 
   try {
@@ -434,7 +489,7 @@ async function processImageMessage(senderJid, user, phone, imageMsg) {
       buffer = Buffer.concat([buffer, chunk]);
     }
 
-    const { url } = await optimizeAndSaveImage(buffer, 'receipt.jpg');
+    const { attachment, url } = await optimizeAndSaveImage(buffer, 'receipt.jpg', user._id);
     let parsed;
 
     try {
@@ -442,13 +497,15 @@ async function processImageMessage(senderJid, user, phone, imageMsg) {
     } catch (geminiError) {
       console.error('Gemini processing failed, initiating manual amount fallback:', geminiError);
 
+      await WASession.deleteMany({ userId: user._id, phone });
       await WASession.create({
         userId: user._id,
         phone,
         state: 'pending_manual_amount',
         pendingData: {
           receiptImageUrl: url,
-          note: imageMsg.caption || 'Struk Belanja (Manual)'
+          note: imageMsg.caption || 'Struk Belanja (Manual)',
+          attachments: attachment?._id ? [attachment._id] : []
         },
         expiresAt: new Date(Date.now() + 10 * 60 * 1000) // 10 minutes TTL
       });
@@ -481,6 +538,10 @@ async function processImageMessage(senderJid, user, phone, imageMsg) {
       }
     }
 
+    const pockets = await Pocket.find({ userId: user._id });
+    const pocketChoices = pockets.map(p => ({ id: p._id.toString(), name: p.name }));
+
+    await WASession.deleteMany({ userId: user._id, phone });
     await WASession.create({
       userId: user._id,
       phone,
@@ -491,12 +552,23 @@ async function processImageMessage(senderJid, user, phone, imageMsg) {
         category: parsed.category || 'Belanja',
         note: note,
         date: txDate,
-        receiptImageUrl: url
+        receiptImageUrl: url,
+        attachments: attachment?._id ? [attachment._id] : [],
+        pocketChoices
       },
       expiresAt: new Date(Date.now() + 10 * 60 * 1000) // 10 minutes TTL
     });
 
-    const replyText = `🏪 *${parsed.merchant || 'Struk Belanja'}*\n💰 Total: *Rp ${parsed.amount.toLocaleString('id-ID')}*\n📂 Kategori: *${parsed.category || 'Belanja'}*\n📅 Tanggal Struk: *${txDate.toLocaleDateString('id-ID')}*\n📝 Catatan: *${note}*\n\nBalas *SIMPAN* untuk menyimpan ke Neat Pocket, atau *BATAL* untuk membatalkan.`;
+    let pocketInstructions = '';
+    if (pocketChoices.length > 0) {
+      pocketInstructions = '\n\nPilih Pocket untuk mencatat pengeluaran ini:\n' +
+        pocketChoices.map((p, idx) => `${idx + 1}. ${p.name}`).join('\n') +
+        '\n\nKetik angka pilihan (contoh: *1*), atau balas *SIMPAN* jika tidak ingin menggunakan pocket, atau balas *BATAL* untuk membatalkan.';
+    } else {
+      pocketInstructions = '\n\nBalas *SIMPAN* untuk menyimpan transaksi, atau *BATAL* untuk membatalkan.';
+    }
+
+    const replyText = `🏪 *${parsed.merchant || 'Struk Belanja'}*\n💰 Total: *Rp ${parsed.amount.toLocaleString('id-ID')}*\n📂 Kategori: *${parsed.category || 'Belanja'}*\n📅 Tanggal Struk: *${txDate.toLocaleDateString('id-ID')}*\n📝 Catatan: *${note}*${pocketInstructions}`;
     await sock.sendMessage(senderJid, { text: replyText });
 
   } catch (error) {
@@ -523,7 +595,8 @@ async function processTextCommand(senderJid, user, body) {
   }
 
   if (command === 'catat' || command === 'masuk') {
-    const amount = parseFloat(args[1]);
+    const rawAmount = args[1] ? args[1].replace(/\./g, '').replace(/,/g, '') : '';
+    const amount = parseFloat(rawAmount);
     const note = args.slice(2).join(' ');
     if (isNaN(amount) || amount <= 0 || !note) {
       await sock.sendMessage(senderJid, {
@@ -550,7 +623,8 @@ async function processTextCommand(senderJid, user, body) {
   }
 
   if (command === 'tabung') {
-    const amount = parseFloat(args[1]);
+    const rawAmount = args[1] ? args[1].replace(/\./g, '').replace(/,/g, '') : '';
+    const amount = parseFloat(rawAmount);
     if (isNaN(amount) || amount <= 0) {
       await sock.sendMessage(senderJid, {
         text: 'Format salah. Gunakan:\n*tabung [jumlah] [nama_pocket]*\nContoh: *tabung 500000 tabungan darurat*'
@@ -611,10 +685,12 @@ async function processTextCommand(senderJid, user, body) {
       return;
     }
 
+    const phone = normalizePhoneNumber(user.phone);
+    await WASession.deleteMany({ userId: user._id, phone });
     // Prompt user to select a pocket from numbered choices
     await WASession.create({
       userId: user._id,
-      phone: normalizePhoneNumber(user.phone),
+      phone,
       state: 'pending_pocket_select',
       pendingData: {
         amount,
@@ -725,15 +801,26 @@ async function processTextCommand(senderJid, user, body) {
  * @returns {Promise<{income: number, expense: number, saving: number, net: number}>} Summary numbers.
  */
 async function getUserBalanceSummary(userId) {
-  const txs = await Transaction.find({ userId });
+  const results = await Transaction.aggregate([
+    { $match: { userId: new mongoose.Types.ObjectId(userId) } },
+    {
+      $group: {
+        _id: '$type',
+        total: { $sum: '$amount' }
+      }
+    }
+  ]);
+
   let income = 0;
   let expense = 0;
   let saving = 0;
-  txs.forEach(t => {
-    if (t.type === 'income') income += t.amount;
-    else if (t.type === 'expense') expense += t.amount;
-    else if (t.type === 'saving') saving += t.amount;
+
+  results.forEach(res => {
+    if (res._id === 'income') income = res.total;
+    else if (res._id === 'expense') expense = res.total;
+    else if (res._id === 'saving') saving = res.total;
   });
+
   return { income, expense, saving, net: income - expense - saving };
 }
 
@@ -745,7 +832,7 @@ export function getBotPhone() {
   if (process.env.NODE_ENV === 'test') return '6283125996150';
   const creds = sock?.authState?.creds;
   if (!creds || !creds.me || !creds.me.id) return null;
-  return creds.me.id.split(':')[0].split('@')[0];
+  return getCleanJid(creds.me.id).split('@')[0];
 }
 
 /**
