@@ -1,4 +1,4 @@
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, downloadContentFromMessage, fetchLatestBaileysVersion } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, downloadContentFromMessage, fetchLatestBaileysVersion, Browsers } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-terminal';
 import path from 'path';
 import fs from 'fs';
@@ -146,8 +146,10 @@ export async function initWhatsappBot() {
     auth: state,
     logger,
     version,
+    browser: Browsers.macOS('Desktop'),
     printQRInTerminal: false,
     syncFullHistory: false,
+    markOnlineOnConnect: true,
     fireInitQueries: false,
     defaultQueryTimeoutMs: 60000,
     connectTimeoutMs: 60000
@@ -266,6 +268,66 @@ export async function getPhoneJidFromLid(lidJid) {
 }
 
 /**
+ * Sends a WhatsApp message simulating natural human interaction:
+ * 1. Sends read receipt (blue tick) if incoming messageKey is provided.
+ * 2. Emits typing presence ('composing').
+ * 3. Waits for a natural random human delay (1.2s - 2.5s, bypassed in test environment).
+ * 4. Resets typing presence ('paused').
+ * 5. Dispatches the message via Baileys socket.
+ *
+ * @param {string} jid - Destination WhatsApp JID.
+ * @param {object} content - Baileys message payload object (e.g. { text: '...' }).
+ * @param {object} [options={}] - Custom execution options.
+ * @param {object} [options.messageKey] - Key of the incoming message to mark as read.
+ * @param {number} [options.minDelayMs=1200] - Minimum typing duration in ms.
+ * @param {number} [options.maxDelayMs=2500] - Maximum typing duration in ms.
+ * @returns {Promise<object|undefined>} The result from sock.sendMessage or undefined if socket is absent.
+ */
+export async function sendHumanizedMessage(jid, content, options = {}) {
+  if (!sock) return;
+
+  const isTest = process.env.NODE_ENV === 'test';
+
+  // 1. Mark incoming message as read if key is provided
+  if (options.messageKey && typeof sock.readMessages === 'function') {
+    try {
+      await sock.readMessages([options.messageKey]);
+    } catch (err) {
+      console.warn('[WA BOT] Failed to send read receipt:', err.message);
+    }
+  }
+
+  // 2. Simulate typing presence
+  if (typeof sock.sendPresenceUpdate === 'function') {
+    try {
+      await sock.sendPresenceUpdate('composing', jid);
+    } catch (err) {
+      console.warn('[WA BOT] Failed to send typing presence:', err.message);
+    }
+  }
+
+  // 3. Human delay (skipped in test mode for instant execution)
+  if (!isTest) {
+    const min = options.minDelayMs ?? 1200;
+    const max = options.maxDelayMs ?? 2500;
+    const delay = Math.floor(Math.random() * (max - min + 1)) + min;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+
+  // 4. Pause typing presence before sending
+  if (typeof sock.sendPresenceUpdate === 'function') {
+    try {
+      await sock.sendPresenceUpdate('paused', jid);
+    } catch (err) {
+      console.warn('[WA BOT] Failed to pause typing presence:', err.message);
+    }
+  }
+
+  // 5. Send message payload
+  return await sock.sendMessage(jid, content);
+}
+
+/**
  * Sends OTP verification message to target phone number.
  * @param {string} phone - Target normalized phone number.
  * @param {string} otp - The 6-digit OTP code.
@@ -279,7 +341,7 @@ export async function sendOtpToWhatsapp(phone, otp) {
     throw new Error('WhatsApp service is offline. Please try again later.');
   }
   const jid = `${phone}@s.whatsapp.net`;
-  return await sock.sendMessage(jid, {
+  return await sendHumanizedMessage(jid, {
     text: `Kode verifikasi WhatsApp Neat Pocket Anda adalah: *${otp}*\nBerlaku selama 5 menit. Masukkan kode ini di aplikasi web, atau balas pesan ini dengan mengetik: *.verify ${otp}*`
   });
 }
@@ -315,6 +377,8 @@ export async function handleIncomingMessage(m) {
     console.log('[WA BOT] Ignored: not a direct message JID');
     return;
   }
+
+  const msgOpts = { messageKey: message.key };
 
   // Strip companion device suffix (e.g., :1, :2) and domain
   const cleanJid = getCleanJid(senderJid);
@@ -361,12 +425,12 @@ export async function handleIncomingMessage(m) {
   if (command === '.verify') {
     const otp = args[1];
     if (!otp || otp.length !== 6) {
-      await sock.sendMessage(senderJid, { text: 'Format salah. Gunakan: *.verify [6-digit-otp]*' });
+      await sendHumanizedMessage(senderJid, { text: 'Format salah. Gunakan: *.verify [6-digit-otp]*' }, msgOpts);
       return;
     }
     const pendingUser = await User.findOne({ otpCode: otp, otpExpires: { $gt: new Date() } });
     if (!pendingUser) {
-      await sock.sendMessage(senderJid, { text: '❌ Kode OTP tidak valid atau sudah kedaluwarsa. Silakan minta kode baru dari aplikasi web.' });
+      await sendHumanizedMessage(senderJid, { text: '❌ Kode OTP tidak valid atau sudah kedaluwarsa. Silakan minta kode baru dari aplikasi web.' }, msgOpts);
       return;
     }
     
@@ -376,36 +440,36 @@ export async function handleIncomingMessage(m) {
     pendingUser.otpExpires = null;
     await pendingUser.save();
     
-    await sock.sendMessage(senderJid, {
+    await sendHumanizedMessage(senderJid, {
       text: '✅ WhatsApp Anda berhasil terhubung! Anda sekarang dapat mencatat keuangan menggunakan bot ini.'
-    });
+    }, msgOpts);
     return;
   }
 
   if (!user) {
     console.log('[WA BOT] Sending registration warning reply to:', senderJid);
-    await sock.sendMessage(senderJid, {
+    await sendHumanizedMessage(senderJid, {
       text: '⚠️ Nomor Anda belum terdaftar atau tersinkron dengan WhatsApp bot.\n\nSilakan hubungkan nomor di menu Pengaturan aplikasi web, atau jika Anda sudah memverifikasi di web, balas pesan ini dengan mengetik:\n*.verify [6-digit-otp-terakhir]* untuk sinkronisasi.'
-    });
+    }, msgOpts);
     return;
   }
 
   // State Machine routing
   const activeSession = await WASession.findOne({ userId: user._id, phone, expiresAt: { $gt: new Date() } });
   if (activeSession) {
-    await handleActiveSession(senderJid, user, body, activeSession);
+    await handleActiveSession(senderJid, user, body, activeSession, msgOpts);
     return;
   }
 
   // Check for image attachment
   const imageMsg = message.message.imageMessage;
   if (imageMsg) {
-    await processImageMessage(senderJid, user, phone, imageMsg);
+    await processImageMessage(senderJid, user, phone, imageMsg, msgOpts);
     return;
   }
 
   // Fallback to text command processor
-  await processTextCommand(senderJid, user, body);
+  await processTextCommand(senderJid, user, body, msgOpts);
 }
 
 /**
@@ -414,14 +478,15 @@ export async function handleIncomingMessage(m) {
  * @param {object} user - The mongoose user document.
  * @param {string} body - The message content.
  * @param {object} session - The active WASession document.
+ * @param {object} [options={}] - Custom message options including messageKey.
  */
-export async function handleActiveSession(senderJid, user, body, session) {
+export async function handleActiveSession(senderJid, user, body, session, options = {}) {
   const input = body.trim();
   const inputUpper = input.toUpperCase();
 
   if (inputUpper === 'BATAL') {
     await WASession.findByIdAndDelete(session._id);
-    await sock.sendMessage(senderJid, { text: '❌ Transaksi dibatalkan.' });
+    await sendHumanizedMessage(senderJid, { text: '❌ Transaksi dibatalkan.' }, options);
     return;
   }
 
@@ -437,9 +502,6 @@ export async function handleActiveSession(senderJid, user, body, session) {
         categoryId: session.pendingData.categoryId,
         subcategoryId: session.pendingData.subcategoryId,
         category: session.pendingData.category,
-        categoryId: session.pendingData.categoryId,
-        subcategoryId: session.pendingData.subcategoryId,
-        category: session.pendingData.category,
         paymentMethodId: session.pendingData.paymentMethodId,
         note: session.pendingData.note,
         date: session.pendingData.date,
@@ -451,9 +513,9 @@ export async function handleActiveSession(senderJid, user, body, session) {
       const pocketName = populatedTx?.pocketId?.name || 'Uang Tunai';
       const typeLabel = tx.transaction.type === 'income' ? 'Pemasukan' : 'Pengeluaran';
       await WASession.findByIdAndDelete(session._id);
-      await sock.sendMessage(senderJid, {
+      await sendHumanizedMessage(senderJid, {
         text: `✅ Tersimpan! ${typeLabel} Rp ${tx.transaction.amount.toLocaleString('id-ID')} di ${tx.transaction.category} (${tx.transaction.note || ''}) ke pocket *${pocketName}*.`
-      });
+      }, options);
     } else if (!isNaN(choice) && choice >= 1 && choice <= pocketChoices.length) {
       const selectedPocket = pocketChoices[choice - 1];
       const tx = await createTransaction({
@@ -473,9 +535,9 @@ export async function handleActiveSession(senderJid, user, body, session) {
       });
       const typeLabel = tx.transaction.type === 'income' ? 'Pemasukan' : 'Pengeluaran';
       await WASession.findByIdAndDelete(session._id);
-      await sock.sendMessage(senderJid, {
+      await sendHumanizedMessage(senderJid, {
         text: `✅ Tersimpan! ${typeLabel} Rp ${tx.transaction.amount.toLocaleString('id-ID')} di ${tx.transaction.category} (${tx.transaction.note || ''}) ke pocket *${selectedPocket.name}*.`
-      });
+      }, options);
     } else {
       const defaultChoice = pocketChoices.find(p => p.name.includes('(Default)')) || pocketChoices[0];
       const defaultName = defaultChoice ? defaultChoice.name.replace(' (Default)', '') : 'Uang Tunai';
@@ -483,7 +545,7 @@ export async function handleActiveSession(senderJid, user, body, session) {
       if (pocketChoices.length > 0) {
         errorMsg = `⚠️ Pilihan tidak valid. Silakan balas dengan angka 1 sampai ${pocketChoices.length}, atau balas *SIMPAN* untuk menyimpan ke pocket default (*${defaultName}*), atau *BATAL*.`;
       }
-      await sock.sendMessage(senderJid, { text: errorMsg });
+      await sendHumanizedMessage(senderJid, { text: errorMsg }, options);
     }
     return;
   }
@@ -492,9 +554,9 @@ export async function handleActiveSession(senderJid, user, body, session) {
     const choice = parseInt(input, 10);
     const choices = session.pendingData.pocketChoices || [];
     if (isNaN(choice) || choice < 1 || choice > choices.length) {
-      await sock.sendMessage(senderJid, {
+      await sendHumanizedMessage(senderJid, {
         text: `⚠️ Pilihan tidak valid. Silakan balas dengan angka 1 sampai ${choices.length}, atau balas *BATAL*.`
-      });
+      }, options);
       return;
     }
 
@@ -512,9 +574,9 @@ export async function handleActiveSession(senderJid, user, body, session) {
     });
 
     await WASession.findByIdAndDelete(session._id);
-    await sock.sendMessage(senderJid, {
+    await sendHumanizedMessage(senderJid, {
       text: `✅ Berhasil menabung *Rp ${session.pendingData.amount.toLocaleString('id-ID')}* ke pocket *${selectedPocket.name}*.`
-    });
+    }, options);
     return;
   }
 
@@ -522,9 +584,9 @@ export async function handleActiveSession(senderJid, user, body, session) {
     const cleanAmount = input.replace(/\D/g, '');
     const amount = parseFloat(cleanAmount);
     if (isNaN(amount) || amount <= 0) {
-      await sock.sendMessage(senderJid, {
+      await sendHumanizedMessage(senderJid, {
         text: '⚠️ Nominal tidak valid. Silakan ketik nominal angka saja (misal: *50000*) atau balas *BATAL*.'
-      });
+      }, options);
       return;
     }
 
@@ -562,9 +624,9 @@ export async function handleActiveSession(senderJid, user, body, session) {
       pocketInstructions = `\n\nBalas *SIMPAN* untuk menyimpan ke pocket default (*${defaultPocketName}*), atau *BATAL* untuk membatalkan.`;
     }
 
-    await sock.sendMessage(senderJid, {
+    await sendHumanizedMessage(senderJid, {
       text: `💰 Total: *Rp ${amount.toLocaleString('id-ID')}*\n💳 Metode: *${matchedPm.icon || '💳'} ${matchedPm.name}*\n📝 Catatan: *${session.pendingData.note}*${pocketInstructions}`
-    });
+    }, options);
     return;
   }
 }
@@ -575,9 +637,10 @@ export async function handleActiveSession(senderJid, user, body, session) {
  * @param {object} user - User model object.
  * @param {string} phone - User's normalized phone number.
  * @param {object} imageMsg - The Baileys imageMessage object.
+ * @param {object} [options={}] - Custom message options including messageKey.
  */
-export async function processImageMessage(senderJid, user, phone, imageMsg) {
-  await sock.sendMessage(senderJid, { text: '🔄 Memproses struk belanja Anda dengan Gemini AI...' });
+export async function processImageMessage(senderJid, user, phone, imageMsg, options = {}) {
+  await sendHumanizedMessage(senderJid, { text: '🔄 Memproses struk belanja Anda dengan Gemini AI...' }, options);
 
   try {
     const stream = await downloadContentFromMessage(imageMsg, 'image');
@@ -609,9 +672,9 @@ export async function processImageMessage(senderJid, user, phone, imageMsg) {
         expiresAt: new Date(Date.now() + 10 * 60 * 1000) // 10 minutes TTL
       });
 
-      await sock.sendMessage(senderJid, {
+      await sendHumanizedMessage(senderJid, {
         text: `⚠️ Gagal menganalisis struk otomatis: ${geminiError.message}.\n\nSilakan balas pesan ini dengan mengetikkan *total nominal belanja* Anda secara manual (contoh: *50000*), atau balas *BATAL*.`
-      });
+      }, options);
       return;
     }
 
@@ -715,13 +778,13 @@ export async function processImageMessage(senderJid, user, phone, imageMsg) {
     const headerIcon = isIncome ? '💰' : '🏪';
     const categoryDisplay = `${matchedCategory?.name || parsed.category}${matchedSubcategory ? ` (${matchedSubcategory.name})` : ''}`;
     const replyText = `${headerIcon} *${parsed.merchant || (isIncome ? 'Bukti Pemasukan' : 'Struk Belanja')}*\n💰 Total: *Rp ${parsed.amount.toLocaleString('id-ID')} (${typeLabel})*\n📂 Kategori: *${categoryDisplay}*\n💳 Metode: *${matchedPm.icon || '💳'} ${matchedPm.name}*\n📅 Tanggal: *${txDate.toLocaleDateString('id-ID')}*\n📝 Catatan: *${note}*${pocketInstructions}`;
-    await sock.sendMessage(senderJid, { text: replyText });
+    await sendHumanizedMessage(senderJid, { text: replyText }, options);
 
   } catch (error) {
     console.error('General error processing image message:', error);
-    await sock.sendMessage(senderJid, {
+    await sendHumanizedMessage(senderJid, {
       text: '⚠️ Terjadi kesalahan sistem saat memproses gambar Anda. Silakan coba kirim ulang.'
-    });
+    }, options);
   }
 }
 
@@ -730,13 +793,14 @@ export async function processImageMessage(senderJid, user, phone, imageMsg) {
  * @param {string} senderJid - Sender's WhatsApp ID.
  * @param {object} user - User database model.
  * @param {string} body - Message content.
+ * @param {object} [options={}] - Custom message options including messageKey.
  */
-async function processTextCommand(senderJid, user, body) {
+async function processTextCommand(senderJid, user, body, options = {}) {
   const args = body.trim().split(/\s+/);
   const command = args[0].toLowerCase();
 
   if (command === '.test') {
-    await sock.sendMessage(senderJid, { text: '✅ Test berhasil! Bot WhatsApp Neat Pocket aktif dan merespon dengan benar.' });
+    await sendHumanizedMessage(senderJid, { text: '✅ Test berhasil! Bot WhatsApp Neat Pocket aktif dan merespon dengan benar.' }, options);
     return;
   }
 
@@ -745,9 +809,9 @@ async function processTextCommand(senderJid, user, body) {
     const amount = parseFloat(rawAmount);
     const note = args.slice(2).join(' ');
     if (isNaN(amount) || amount <= 0 || !note) {
-      await sock.sendMessage(senderJid, {
+      await sendHumanizedMessage(senderJid, {
         text: `Format salah. Gunakan:\n*${command} [jumlah] [catatan]*\nContoh: *${command} 50000 makan siang qris*`
-      });
+      }, options);
       return;
     }
     const txType = command === 'catat' ? 'expense' : 'income';
@@ -768,9 +832,9 @@ async function processTextCommand(senderJid, user, body) {
     const pocketName = populatedTx?.pocketId?.name || 'Uang Tunai';
     const resolvedCategory = result.transaction.category || category;
 
-    await sock.sendMessage(senderJid, {
+    await sendHumanizedMessage(senderJid, {
       text: `✅ Berhasil dicatat: *Rp ${amount.toLocaleString('id-ID')}* (${txType === 'expense' ? 'Pengeluaran' : 'Pemasukan'} - ${resolvedCategory}) via *${matchedPm.icon || '💳'} ${matchedPm.name}* di pocket *${pocketName}*.`
-    });
+    }, options);
     return;
   }
 
@@ -778,9 +842,9 @@ async function processTextCommand(senderJid, user, body) {
     const rawAmount = args[1] ? args[1].replace(/\./g, '').replace(/,/g, '') : '';
     const amount = parseFloat(rawAmount);
     if (isNaN(amount) || amount <= 0) {
-      await sock.sendMessage(senderJid, {
+      await sendHumanizedMessage(senderJid, {
         text: 'Format salah. Gunakan:\n*tabung [jumlah] [nama_pocket]*\nContoh: *tabung 500000 tabungan darurat*'
-      });
+      }, options);
       return;
     }
 
@@ -788,9 +852,9 @@ async function processTextCommand(senderJid, user, body) {
     const pockets = await Pocket.find({ userId: user._id });
 
     if (pockets.length === 0) {
-      await sock.sendMessage(senderJid, {
+      await sendHumanizedMessage(senderJid, {
         text: '⚠️ Anda belum memiliki pocket. Silakan buat pocket terlebih dahulu di aplikasi web.'
-      });
+      }, options);
       return;
     }
 
@@ -807,14 +871,14 @@ async function processTextCommand(senderJid, user, body) {
           pocketId: matchedPocket._id,
           source: 'whatsapp'
         });
-        await sock.sendMessage(senderJid, {
+        await sendHumanizedMessage(senderJid, {
           text: `✅ Berhasil menabung *Rp ${amount.toLocaleString('id-ID')}* ke pocket *${matchedPocket.name}*.`
-        });
+        }, options);
       } else {
-        await sock.sendMessage(senderJid, {
+        await sendHumanizedMessage(senderJid, {
           text: `⚠️ Pocket "${targetPocketName}" tidak ditemukan. Berikut daftar pocket Anda:\n` + 
                 pockets.map((p, idx) => `${idx + 1}. ${p.name}`).join('\n')
-        });
+        }, options);
       }
       return;
     }
@@ -831,9 +895,9 @@ async function processTextCommand(senderJid, user, body) {
         pocketId: pockets[0]._id,
         source: 'whatsapp'
       });
-      await sock.sendMessage(senderJid, {
+      await sendHumanizedMessage(senderJid, {
         text: `✅ Berhasil menabung *Rp ${amount.toLocaleString('id-ID')}* ke pocket *${pockets[0].name}*.`
-      });
+      }, options);
       return;
     }
 
@@ -851,26 +915,26 @@ async function processTextCommand(senderJid, user, body) {
       expiresAt: new Date(Date.now() + 10 * 60 * 1000)
     });
 
-    await sock.sendMessage(senderJid, {
+    await sendHumanizedMessage(senderJid, {
       text: `Pilih pocket untuk menabung Rp ${amount.toLocaleString('id-ID')}:\n` + 
             pockets.map((p, idx) => `${idx + 1}. ${p.name}`).join('\n') + 
             '\n\nBalas dengan nomor pilihan Anda, atau balas *BATAL*.'
-    });
+    }, options);
     return;
   }
 
   if (command === '.saldo') {
     const summary = await getUserBalanceSummary(user._id);
-    await sock.sendMessage(senderJid, {
+    await sendHumanizedMessage(senderJid, {
       text: `💰 *Saldo Bersih Anda saat ini:* Rp ${summary.net.toLocaleString('id-ID')}`
-    });
+    }, options);
     return;
   }
 
   if (command === '.pocket') {
     const pockets = await Pocket.find({ userId: user._id });
     if (pockets.length === 0) {
-      await sock.sendMessage(senderJid, { text: 'Anda belum memiliki pocket.' });
+      await sendHumanizedMessage(senderJid, { text: 'Anda belum memiliki pocket.' }, options);
       return;
     }
     let response = '📂 *Daftar Pocket Anda:*\n';
@@ -882,7 +946,7 @@ async function processTextCommand(senderJid, user, body) {
       }
       response += '\n';
     });
-    await sock.sendMessage(senderJid, { text: response });
+    await sendHumanizedMessage(senderJid, { text: response }, options);
     return;
   }
 
@@ -907,7 +971,7 @@ async function processTextCommand(senderJid, user, body) {
            `- Pengeluaran: *Rp ${expense.toLocaleString('id-ID')}*\n` +
            `- Tabungan: *Rp ${saving.toLocaleString('id-ID')}*\n` +
            `- Bersih (Net): *Rp ${(income - expense - saving).toLocaleString('id-ID')}*`;
-    await sock.sendMessage(senderJid, { text: monthlyText });
+    await sendHumanizedMessage(senderJid, { text: monthlyText }, options);
     return;
   }
 
@@ -920,7 +984,7 @@ async function processTextCommand(senderJid, user, body) {
     }).sort({ date: -1 });
 
     if (txs.length === 0) {
-      await sock.sendMessage(senderJid, { text: 'Tidak ada transaksi dalam 7 hari terakhir.' });
+      await sendHumanizedMessage(senderJid, { text: 'Tidak ada transaksi dalam 7 hari terakhir.' }, options);
       return;
     }
     let response = '📅 *Transaksi 7 Hari Terakhir:*\n';
@@ -929,7 +993,7 @@ async function processTextCommand(senderJid, user, body) {
       const sign = t.type === 'income' ? '➕' : (t.type === 'expense' ? '➖' : '📂');
       response += `${dateStr} | ${sign} *Rp ${t.amount.toLocaleString('id-ID')}* - ${t.note || t.category}\n`;
     });
-    await sock.sendMessage(senderJid, { text: response });
+    await sendHumanizedMessage(senderJid, { text: response }, options);
     return;
   }
 
@@ -944,7 +1008,7 @@ async function processTextCommand(senderJid, user, body) {
 - *.bulan*: Cek ringkasan pemasukan & pengeluaran bulan ini.
 - *.minggu*: Cek riwayat transaksi 7 hari terakhir.`;
 
-  await sock.sendMessage(senderJid, { text: helpText });
+  await sendHumanizedMessage(senderJid, { text: helpText }, options);
 }
 
 /**
