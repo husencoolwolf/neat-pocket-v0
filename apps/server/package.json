@@ -1,5 +1,6 @@
 {
   "name": "neat-pocket-server",
+  "version": "1.1.0",
   "type": "module",
   "main": "src/index.js",
   "packageManager": "pnpm@10.33.4",
