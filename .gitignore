@@ -13,10 +13,12 @@ pids
 *.seed
 *.pid.lock
 
-# Dependency directories
+# Dependency directories & Lockfiles
 node_modules
 jspm_packages
 .pnpm-store
+package-lock.json
+yarn.lock
 
 # Optional npm cache directory
 .npm
