@@ -24,6 +24,7 @@ import {
   cleanReceiptParsingResponseText,
   parseAndValidateReceiptResponse,
   generatePromptForReceiptParsing,
+  formatUserCategoryTreeForPrompt,
   isReceiptParsingMockMode,
   getReceiptParsingMockData
 } from './gemini.service.js';
@@ -49,11 +50,46 @@ describe('Gemini Receipt Parser - Helper Utilities', () => {
   });
 
   describe('parseAndValidateReceiptResponse', () => {
-    it('should parse valid json receipt', () => {
+    it('should parse valid json receipt with default category and null subcategory', () => {
       const validText = '{"merchant": "KFC", "amount": 120000, "confidence": 0.9}';
       const parsed = parseAndValidateReceiptResponse(validText);
       expect(parsed.merchant).toBe('KFC');
       expect(parsed.amount).toBe(120000);
+      expect(parsed.type).toBe('expense');
+      expect(parsed.category).toBe('Food & Beverage');
+      expect(parsed.subcategory).toBeNull();
+      expect(parsed.payment_method).toBe('cash');
+    });
+
+    it('should parse category, subcategory, and payment_method cleanly when provided in response', () => {
+      const jsonText = JSON.stringify({
+        merchant: 'Alfamart',
+        amount: 35000,
+        type: 'expense',
+        category: 'Shopping & Personal',
+        subcategory: 'Household Supplies',
+        payment_method: 'qris',
+        confidence: 0.9
+      });
+      const parsed = parseAndValidateReceiptResponse(jsonText);
+      expect(parsed.merchant).toBe('Alfamart');
+      expect(parsed.category).toBe('Shopping & Personal');
+      expect(parsed.subcategory).toBe('Household Supplies');
+      expect(parsed.payment_method).toBe('qris');
+    });
+
+    it('should classify salary and income transfer slips as type income and fallback category to Salary & Wages', () => {
+      const salaryText = '{"merchant": "PINETOP TECHNOLOGI", "amount": 9600000, "category": "Gaji", "confidence": 0.95}';
+      const parsed = parseAndValidateReceiptResponse(salaryText);
+      expect(parsed.merchant).toBe('PINETOP TECHNOLOGI');
+      expect(parsed.amount).toBe(9600000);
+      expect(parsed.type).toBe('income');
+      expect(parsed.category).toBe('Gaji');
+
+      const incomeText = '{"merchant": "BCA Transfer Masuk", "amount": 500000, "type": "income", "confidence": 0.9}';
+      const parsedIncome = parseAndValidateReceiptResponse(incomeText);
+      expect(parsedIncome.type).toBe('income');
+      expect(parsedIncome.category).toBe('Salary & Wages');
     });
 
     it('should throw custom error if image is not a receipt ("bukan struk")', () => {
@@ -69,12 +105,55 @@ describe('Gemini Receipt Parser - Helper Utilities', () => {
     });
   });
 
+  describe('formatUserCategoryTreeForPrompt', () => {
+    it('should return empty string for null, empty or non-array inputs', () => {
+      expect(formatUserCategoryTreeForPrompt(null)).toBe('');
+      expect(formatUserCategoryTreeForPrompt([])).toBe('');
+      expect(formatUserCategoryTreeForPrompt(undefined)).toBe('');
+    });
+
+    it('should format categories and subcategories into structured string', () => {
+      const tree = [
+        {
+          name: 'Food & Beverage',
+          type: 'expense',
+          subcategories: [{ name: 'Daily Meals' }, { name: 'Groceries' }]
+        },
+        {
+          name: 'Salary & Wages',
+          type: 'income',
+          subcategories: []
+        }
+      ];
+      const result = formatUserCategoryTreeForPrompt(tree);
+      expect(result).toContain('AVAILABLE CATEGORIES & SUBCATEGORIES:');
+      expect(result).toContain('- Food & Beverage (expense): Daily Meals, Groceries');
+      expect(result).toContain('- Salary & Wages (income): No subcategories');
+    });
+  });
+
   describe('generatePromptForReceiptParsing', () => {
-    it('should return a descriptive non-empty prompt string', () => {
+    it('should return default generic prompt when no category tree is passed', () => {
       const prompt = generatePromptForReceiptParsing();
       expect(prompt).toContain('JSON');
       expect(prompt).toContain('merchant');
       expect(prompt).toContain('amount');
+      expect(prompt).not.toContain('AVAILABLE CATEGORIES & SUBCATEGORIES:');
+    });
+
+    it('should include formatted category tree and exact matching instructions when category tree is passed', () => {
+      const tree = [
+        {
+          name: 'Transportation',
+          type: 'expense',
+          subcategories: [{ name: 'Fuel & Gas' }]
+        }
+      ];
+      const prompt = generatePromptForReceiptParsing(tree);
+      expect(prompt).toContain('AVAILABLE CATEGORIES & SUBCATEGORIES:');
+      expect(prompt).toContain('- Transportation (expense): Fuel & Gas');
+      expect(prompt).toContain('Exact Category Name matching one from the list above');
+      expect(prompt).toContain('Exact Subcategory Name matching one from the list above under that category');
     });
   });
 
@@ -103,12 +182,14 @@ describe('Gemini Receipt Parser - Helper Utilities', () => {
   });
 
   describe('getReceiptParsingMockData', () => {
-    it('should return structured mock data object', () => {
+    it('should return structured mock data object with category and subcategory', () => {
       const mockData = getReceiptParsingMockData();
       expect(mockData).toHaveProperty('merchant');
       expect(mockData).toHaveProperty('amount');
       expect(mockData).toHaveProperty('date');
-      expect(mockData).toHaveProperty('category');
+      expect(mockData).toHaveProperty('type');
+      expect(mockData.category).toBe('Shopping & Personal');
+      expect(mockData.subcategory).toBe('Household Supplies');
       expect(mockData).toHaveProperty('items');
       expect(mockData).toHaveProperty('confidence');
     });

@@ -1,11 +1,23 @@
 <script>
   import { apiFetch } from '$lib/api.js';
   import { invalidateAll } from '$app/navigation';
+  import { formatCurrency } from '$lib/format.js';
+  import TransactionDetailModal from '$lib/components/TransactionDetailModal.svelte';
   export let data;
 
   let showQuickAddModal = false;
   let isUploading = false;
   let selectedFile = null;
+
+  let selectedDetailTx = null;
+  let showDetailModal = false;
+
+  let selectedCategoryId = '';
+  let selectedSubcategoryId = '';
+  let selectedCompositeKey = '';
+
+  $: defaultPocketId = (data.pockets && data.pockets.find(p => p.isDefault)?._id) || (data.pockets && data.pockets[0]?._id) || '';
+  $: defaultPaymentMethodId = (data.paymentMethods && (data.paymentMethods.find(pm => pm.slug === 'cash')?._id || data.paymentMethods[0]?._id)) || '';
 
   /**
    * Generates a fresh default state for quick transaction creation form.
@@ -15,26 +27,39 @@
     return {
       type: 'expense',
       amount: '',
-      category: 'Makan',
       note: '',
-      pocketId: '',
+      pocketId: defaultPocketId,
       labels: [],
       counterparty: '',
-      paymentMethodId: '',
+      paymentMethodId: defaultPaymentMethodId,
       location: '',
-      date: new Date().toISOString().substring(0, 16)
+      date: new Date().toISOString().split('T')[0]
     };
   }
 
   let quickTx = createDefaultQuickTx();
 
-  let categories = {
-    income: ['Gaji', 'Bonus', 'Investasi', 'Lainnya'],
-    expense: ['Makan', 'Transport', 'Belanja', 'Kesehatan', 'Tagihan', 'Hiburan', 'Lainnya'],
-    saving: ['Tabungan']
-  };
+  $: if (showQuickAddModal && !quickTx.pocketId && defaultPocketId) {
+    quickTx.pocketId = defaultPocketId;
+  }
 
-  $: selectedCategories = categories[quickTx.type];
+  $: if (showQuickAddModal && !quickTx.paymentMethodId && defaultPaymentMethodId) {
+    quickTx.paymentMethodId = defaultPaymentMethodId;
+  }
+
+  $: filteredCategories = (data?.categories || []).filter(c => (quickTx.type === 'saving' ? true : c.type === quickTx.type));
+
+  $: if (filteredCategories.length > 0 && !filteredCategories.some(c => c._id === selectedCategoryId)) {
+    selectedCategoryId = filteredCategories[0]._id;
+    selectedSubcategoryId = '';
+    selectedCompositeKey = `${filteredCategories[0]._id}:`;
+  }
+
+  $: if (selectedCompositeKey) {
+    const [catId, subId] = selectedCompositeKey.split(':');
+    selectedCategoryId = catId;
+    selectedSubcategoryId = subId || '';
+  }
 
   /**
    * Submits the quick transaction form, uploading attachment if provided,
@@ -42,7 +67,10 @@
    * @returns {Promise<void>}
    */
   async function handleQuickTx() {
-    if (!quickTx.amount || !quickTx.category) return;
+    const selectedCat = (data?.categories || []).find(c => c._id === selectedCategoryId);
+    const categoryName = selectedCat?.name || '';
+    if (!quickTx.amount || !selectedCategoryId || !categoryName) return;
+
     try {
       let attachmentId = null;
       if (selectedFile) {
@@ -62,9 +90,11 @@
         body: JSON.stringify({
           type: quickTx.type,
           amount: parseFloat(quickTx.amount),
-          category: quickTx.category,
+          categoryId: selectedCategoryId,
+          subcategoryId: selectedSubcategoryId || null,
+          category: categoryName,
           note: quickTx.note,
-          pocketId: quickTx.pocketId || null,
+          pocketId: quickTx.pocketId || defaultPocketId,
           labels: quickTx.labels,
           counterparty: quickTx.counterparty,
           paymentMethodId: quickTx.paymentMethodId || null,
@@ -76,6 +106,11 @@
 
       quickTx = createDefaultQuickTx();
       selectedFile = null;
+      selectedSubcategoryId = '';
+      if (filteredCategories.length > 0) {
+        selectedCategoryId = filteredCategories[0]._id;
+        selectedCompositeKey = `${filteredCategories[0]._id}:`;
+      }
       showQuickAddModal = false;
       await invalidateAll();
     } catch (err) {
@@ -85,12 +120,18 @@
   }
 
   /**
-   * Formats a numeric value into Indonesian Rupiah currency format.
-   * @param {number} amount - Numeric amount to format.
-   * @returns {string} Formatted IDR currency string.
+   * Deletes a transaction by ID after user confirmation, then invalidates data.
+   * @param {string} id - Transaction unique identifier.
+   * @returns {Promise<void>}
    */
-  function formatIdr(amount) {
-    return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(amount);
+  async function handleDeleteTransaction(id) {
+    if (!confirm('Apakah anda yakin ingin menghapus transaksi ini?')) return;
+    try {
+      await apiFetch(`/api/transactions/${id}`, { method: 'DELETE' });
+      await invalidateAll();
+    } catch (e) {
+      alert(e.message);
+    }
   }
 
   /**
@@ -110,136 +151,186 @@
 </script>
 
 <div class="space-y-8">
-  <div>
-    <h1 class="text-3xl font-bold font-heading mb-2">Overview</h1>
-    <p class="text-slate-400">Ringkasan keuangan dan tabungan personal Anda</p>
+  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div>
+      <h1 class="text-3xl font-bold font-heading mb-1 text-zinc-100">Overview</h1>
+      <p class="text-zinc-400 text-sm">Ringkasan keuangan dan konsolidasi saldo pocket Anda</p>
+    </div>
+    <button 
+      type="button" 
+      on:click={() => (showQuickAddModal = true)} 
+      class="btn-premium self-start sm:self-auto flex items-center gap-2"
+    >
+      <span>+</span> Catat Transaksi
+    </button>
   </div>
 
   <!-- Summary Cards Grid -->
-  <div class="grid grid-cols-1 md:grid-cols-4 gap-6">
-    <div class="card-premium bg-gradient-to-br from-indigo-950/20 to-slate-900/40">
-      <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Net Balance</span>
-      <h3 class="text-2xl font-bold font-heading mt-2 text-indigo-400">{formatIdr(data.summary.net)}</h3>
+  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+    <div class="card-premium relative overflow-hidden group">
+      <div class="absolute -right-6 -bottom-6 w-24 h-24 bg-teal-500/5 rounded-full blur-2xl group-hover:bg-teal-500/10 transition-all"></div>
+      <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Total Saldo (Pockets)</span>
+      <h3 class="text-2xl font-extrabold font-heading mt-2 text-teal-400">
+        {formatCurrency(data.totalPocketBalance ?? data.summary.net, data?.user?.defaultCurrency)}
+      </h3>
+      <div class="mt-2 text-[11px] text-zinc-500 font-medium">Konsolidasi seluruh wadah uang</div>
     </div>
-    <div class="card-premium">
-      <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Pemasukan</span>
-      <h3 class="text-2xl font-bold font-heading mt-2 text-emerald-400">+{formatIdr(data.summary.income)}</h3>
+
+    <div class="card-premium relative overflow-hidden group">
+      <div class="absolute -right-6 -bottom-6 w-24 h-24 bg-emerald-500/5 rounded-full blur-2xl group-hover:bg-emerald-500/10 transition-all"></div>
+      <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Pemasukan Bulan Ini</span>
+      <h3 class="text-2xl font-extrabold font-heading mt-2 text-emerald-400">
+        +{formatCurrency(data.summary.income, data?.user?.defaultCurrency)}
+      </h3>
+      <div class="mt-2 text-[11px] text-emerald-500/80 font-medium">Bulan berjalan</div>
     </div>
-    <div class="card-premium">
-      <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Pengeluaran</span>
-      <h3 class="text-2xl font-bold font-heading mt-2 text-rose-400">-{formatIdr(data.summary.expense)}</h3>
+
+    <div class="card-premium relative overflow-hidden group">
+      <div class="absolute -right-6 -bottom-6 w-24 h-24 bg-rose-500/5 rounded-full blur-2xl group-hover:bg-rose-500/10 transition-all"></div>
+      <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Pengeluaran Bulan Ini</span>
+      <h3 class="text-2xl font-extrabold font-heading mt-2 text-rose-400">
+        -{formatCurrency(data.summary.expense, data?.user?.defaultCurrency)}
+      </h3>
+      <div class="mt-2 text-[11px] text-rose-500/80 font-medium">Total belanja & tagihan</div>
     </div>
-    <div class="card-premium">
-      <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Tabungan (Pockets)</span>
-      <h3 class="text-2xl font-bold font-heading mt-2 text-violet-400">+{formatIdr(data.summary.saving)}</h3>
+
+    <div class="card-premium relative overflow-hidden group">
+      <div class="absolute -right-6 -bottom-6 w-24 h-24 bg-cyan-500/5 rounded-full blur-2xl group-hover:bg-cyan-500/10 transition-all"></div>
+      <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Net Arus Kas</span>
+      <h3 class="text-2xl font-extrabold font-heading mt-2 {data.summary.net >= 0 ? 'text-emerald-400' : 'text-rose-400'}">
+        {data.summary.net >= 0 ? '+' : ''}{formatCurrency(data.summary.net, data?.user?.defaultCurrency)}
+      </h3>
+      <div class="mt-2 text-[11px] text-zinc-500 font-medium">Selisih masuk - keluar</div>
     </div>
   </div>
 
   <!-- Recent Transactions Full Width Section -->
   <div class="space-y-4">
     <div class="flex items-center justify-between">
-      <h2 class="text-xl font-bold font-heading">Recent Transactions</h2>
-      <a href="/transactions" class="text-sm text-indigo-400 hover:text-indigo-300 font-medium">Lihat Semua →</a>
+      <h2 class="text-lg font-bold font-heading text-zinc-100 flex items-center gap-2">
+        <span>🕒</span> Transaksi Terbaru
+      </h2>
+      <a href="/transactions" class="text-xs font-semibold text-emerald-400 hover:text-emerald-300 transition-colors flex items-center gap-1">
+        Lihat Semua ➔
+      </a>
     </div>
-    <div class="bg-slate-900/40 border border-slate-800/80 rounded-2xl overflow-hidden divide-y divide-slate-800/80">
+    <div class="bg-[#12161f]/80 border border-zinc-800/80 rounded-2xl overflow-hidden divide-y divide-zinc-800/70 shadow-sm">
       {#each data.recentTransactions as tx}
-        <div class="p-4 flex items-center justify-between hover:bg-slate-900/20 transition-colors">
-          <div class="flex items-center gap-3">
+        <div 
+          class="p-4 flex items-center justify-between hover:bg-zinc-800/40 cursor-pointer transition-colors"
+          on:click={() => { selectedDetailTx = tx; showDetailModal = true; }}
+          role="button"
+          tabindex="0"
+          on:keydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { selectedDetailTx = tx; showDetailModal = true; } }}
+        >
+          <div class="flex items-center gap-3.5">
             {#if tx.attachments && tx.attachments.length > 0}
               {@const imgUrl = getAttachmentViewUrl(tx.attachments[0])}
-              <a href={imgUrl} target="_blank" class="w-10 h-10 rounded-xl bg-slate-800 overflow-hidden border border-slate-700 flex-shrink-0">
+              <div class="w-10 h-10 rounded-xl bg-zinc-800 overflow-hidden border border-zinc-700/60 flex-shrink-0">
                 <img src={imgUrl} alt="Attachment" class="w-full h-full object-cover" />
-              </a>
+              </div>
             {:else}
-              <div class="w-10 h-10 rounded-xl bg-slate-800/80 flex items-center justify-center text-slate-400 flex-shrink-0">
-                📄
+              <div class="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-lg flex-shrink-0">
+                {tx.categoryId?.icon || (tx.type === 'income' ? '💰' : tx.type === 'saving' ? '👛' : '🍔')}
               </div>
             {/if}
             <div>
-              <h4 class="font-semibold text-slate-200">{tx.category}</h4>
-              <p class="text-xs text-slate-500 whitespace-pre-line">
+              <h4 class="font-semibold text-sm text-zinc-200">
+                {tx.categoryId?.name || tx.category}{#if tx.subcategoryId?.name} <span class="text-zinc-400 font-normal text-xs">• {tx.subcategoryId.name}</span>{/if}
+              </h4>
+              <p class="text-xs text-zinc-500 whitespace-pre-line mt-0.5">
                 {tx.note || 'Tanpa catatan'} • {new Date(tx.date).toLocaleDateString('id-ID')}
                 {#if tx.pocketId}
-                  • <span class="text-indigo-400">Pocket: {tx.pocketId.name || 'Pocket'}</span>
+                  • <span class="text-teal-400">{tx.pocketId.name || 'Pocket'}</span>
                 {/if}
               </p>
             </div>
           </div>
-          <span class="font-bold text-sm {tx.type === 'income' ? 'text-emerald-400' : tx.type === 'expense' ? 'text-rose-400' : 'text-violet-400'}">
-            {tx.type === 'income' ? '+' : '-'}{formatIdr(tx.amount)}
+          <span class="font-bold text-sm {tx.type === 'income' ? 'text-emerald-400' : tx.type === 'expense' ? 'text-rose-400' : 'text-teal-400'}">
+            {tx.type === 'income' || tx.type === 'saving' ? '+' : '-'}{formatCurrency(tx.amount, data?.user?.defaultCurrency)}
           </span>
         </div>
       {/each}
       {#if data.recentTransactions.length === 0}
-        <div class="p-8 text-center text-slate-500">Belum ada transaksi. Tambahkan transaksi pertama Anda!</div>
+        <div class="p-10 text-center text-zinc-500 text-sm">Belum ada transaksi. Tambahkan transaksi pertama Anda!</div>
       {/if}
     </div>
   </div>
 
-  <!-- Sticky Floating Action Button (FAB - WhatsApp Style at Bottom Left) -->
+  <!-- Sticky Floating Action Button (FAB) -->
   <button
     type="button"
     on:click={() => (showQuickAddModal = true)}
-    class="fixed bottom-6 left-6 z-40 flex items-center justify-center w-14 h-14 bg-gradient-to-tr from-indigo-600 to-violet-500 hover:from-indigo-500 hover:to-violet-400 text-white rounded-full shadow-xl shadow-indigo-600/30 hover:scale-110 active:scale-95 transition-all duration-200 group"
+    class="fixed bottom-6 left-6 z-40 flex items-center justify-center w-13 h-13 bg-gradient-to-tr from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-zinc-950 rounded-full shadow-xl shadow-emerald-500/25 hover:scale-105 active:scale-95 transition-all duration-200 group"
     title="Tambah Transaksi"
     aria-label="Tambah Transaksi"
   >
-    <svg xmlns="http://www.w3.org/2000/svg" class="w-7 h-7 group-hover:rotate-90 transition-transform duration-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+    <svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6 group-hover:rotate-90 transition-transform duration-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4" />
     </svg>
   </button>
 
   <!-- Quick Add Transaction Modal -->
   {#if showQuickAddModal}
-    <div class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-4 overflow-y-auto">
-      <div class="bg-slate-900 border border-slate-800 w-full max-w-xl rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6 my-8">
-        <div class="flex items-center justify-between border-b border-slate-800 pb-4">
+    <div class="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/80 backdrop-blur-md p-4 overflow-y-auto">
+      <div class="bg-[#12161f] border border-zinc-800 w-full max-w-xl rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6 my-8">
+        <div class="flex items-center justify-between border-b border-zinc-800/80 pb-4">
           <div>
-            <h3 class="text-xl font-bold font-heading text-slate-100">Catat Transaksi</h3>
-            <p class="text-xs text-slate-400">Tambah pengeluaran, pemasukan, atau tabungan baru</p>
+            <h3 class="text-xl font-bold font-heading text-zinc-100">Catat Transaksi</h3>
+            <p class="text-xs text-zinc-400 mt-0.5">Tambah pengeluaran, pemasukan, atau tabungan baru</p>
           </div>
-          <button type="button" on:click={() => showQuickAddModal = false} aria-label="Tutup modal" class="text-slate-400 hover:text-slate-200 p-2 rounded-xl hover:bg-slate-800 transition-colors">
+          <button type="button" on:click={() => showQuickAddModal = false} aria-label="Tutup modal" class="text-zinc-400 hover:text-zinc-200 p-2 rounded-xl hover:bg-zinc-800 transition-colors text-sm">
             ✕
           </button>
         </div>
 
         <form on:submit|preventDefault={handleQuickTx} class="space-y-4">
           <div>
-            <span class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Tipe Transaksi</span>
-            <div class="grid grid-cols-3 gap-2 bg-slate-950 p-1.5 rounded-xl border border-slate-800">
-              <button type="button" class="py-2 text-xs font-semibold rounded-lg transition-all {quickTx.type === 'expense' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' : 'text-slate-400 hover:text-slate-200'}" on:click={() => { quickTx.type = 'expense'; quickTx.category = categories.expense[0]; }}>Pengeluaran</button>
-              <button type="button" class="py-2 text-xs font-semibold rounded-lg transition-all {quickTx.type === 'income' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'text-slate-400 hover:text-slate-200'}" on:click={() => { quickTx.type = 'income'; quickTx.category = categories.income[0]; }}>Pemasukan</button>
-              <button type="button" class="py-2 text-xs font-semibold rounded-lg transition-all {quickTx.type === 'saving' ? 'bg-indigo-500/20 text-indigo-400 border border-indigo-500/30' : 'text-slate-400 hover:text-slate-200'}" on:click={() => { quickTx.type = 'saving'; quickTx.category = categories.saving[0]; }}>Tabungan</button>
+            <span class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2">Tipe Transaksi</span>
+            <div class="grid grid-cols-3 gap-2 bg-zinc-950 p-1.5 rounded-xl border border-zinc-800">
+              <button type="button" class="py-2 text-xs font-semibold rounded-lg transition-all {quickTx.type === 'expense' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' : 'text-zinc-400 hover:text-zinc-200'}" on:click={() => { quickTx.type = 'expense'; }}>Pengeluaran</button>
+              <button type="button" class="py-2 text-xs font-semibold rounded-lg transition-all {quickTx.type === 'income' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'text-zinc-400 hover:text-zinc-200'}" on:click={() => { quickTx.type = 'income'; }}>Pemasukan</button>
+              <button type="button" class="py-2 text-xs font-semibold rounded-lg transition-all {quickTx.type === 'saving' ? 'bg-teal-500/20 text-teal-400 border border-teal-500/30' : 'text-zinc-400 hover:text-zinc-200'}" on:click={() => { quickTx.type = 'saving'; }}>Tabungan</button>
             </div>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-amount">Jumlah (IDR)</label>
-              <input id="quick-amount" type="number" required bind:value={quickTx.amount} placeholder="50000" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm" />
+              <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="quick-amount">Jumlah ({data?.user?.defaultCurrency || 'IDR'})</label>
+              <input id="quick-amount" type="number" required bind:value={quickTx.amount} placeholder="50000" class="input-fintech w-full" />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-date">Tanggal & Waktu</label>
-              <input id="quick-date" type="datetime-local" bind:value={quickTx.date} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none text-xs" />
+              <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="quick-date">Tanggal</label>
+              <input
+                id="quick-date"
+                type="date"
+                bind:value={quickTx.date}
+                on:click={(e) => { const el = /** @type {HTMLInputElement} */ (e.currentTarget); if (el.showPicker) el.showPicker(); }}
+                class="input-fintech w-full text-xs cursor-pointer"
+              />
             </div>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-pocket">Pocket (Opsional)</label>
-              <select id="quick-pocket" bind:value={quickTx.pocketId} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm">
-                <option value="">Tanpa Pocket (Opsional)</option>
+              <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="quick-pocket">Pocket (Wadah Uang) *</label>
+              <select id="quick-pocket" required bind:value={quickTx.pocketId} class="input-fintech w-full">
                 {#each data.pockets as pocket}
-                  <option value={pocket._id}>{pocket.name} ({pocket.kind})</option>
+                  <option value={pocket._id}>{pocket.name} ({pocket.kind}){pocket.isDefault ? ' - Default' : ''}</option>
                 {/each}
               </select>
             </div>
 
             <div>
-              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-category">Kategori</label>
-              <select id="quick-category" bind:value={quickTx.category} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm">
-                {#each selectedCategories as cat}
-                  <option value={cat}>{cat}</option>
+              <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="quick-category">Kategori & Subkategori *</label>
+              <select id="quick-category" required bind:value={selectedCompositeKey} class="input-fintech w-full">
+                {#each filteredCategories as cat}
+                  <optgroup label="{cat.icon || '🏷️'} {cat.name}">
+                    <option value="{cat._id}:">{cat.icon || '🏷️'} {cat.name} (Umum / Tanpa Subkategori)</option>
+                    {#each (cat.subcategories || []) as sub}
+                      <option value="{cat._id}:{sub._id}">&nbsp;&nbsp;&nbsp;{sub.icon || '•'} {sub.name}</option>
+                    {/each}
+                  </optgroup>
                 {/each}
               </select>
             </div>
@@ -247,60 +338,73 @@
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-counterparty">{quickTx.type === 'income' ? 'Payer (Sumber)' : 'Penerima (Payee)'}</label>
-              <input id="quick-counterparty" type="text" bind:value={quickTx.counterparty} placeholder={quickTx.type === 'income' ? 'Perusahaan' : 'Indomaret'} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none focus:border-indigo-500 text-sm" />
+              <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="quick-counterparty">{quickTx.type === 'income' ? 'Payer (Sumber)' : 'Penerima (Payee)'}</label>
+              <input id="quick-counterparty" type="text" bind:value={quickTx.counterparty} placeholder={quickTx.type === 'income' ? 'Perusahaan' : 'Indomaret'} class="input-fintech w-full" />
             </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-pm">Metode Pembayaran</label>
-              <select id="quick-pm" bind:value={quickTx.paymentMethodId} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm">
-                <option value="">Pilih Metode (Opsional)</option>
+              <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="quick-pm">Metode Pembayaran *</label>
+              <select id="quick-pm" required bind:value={quickTx.paymentMethodId} class="input-fintech w-full">
                 {#each data.paymentMethods as pm}
-                  <option value={pm._id}>{pm.name}</option>
+                  <option value={pm._id}>{pm.icon || '💳'} {pm.name}</option>
                 {/each}
               </select>
             </div>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-location">Lokasi</label>
-              <input id="quick-location" type="text" bind:value={quickTx.location} placeholder="Malang" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none text-sm" />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-file">Attachment (Upload File/Struk)</label>
-              <input id="quick-file" type="file" accept="image/*,.pdf" on:change={(e) => selectedFile = e.target.files[0]} class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-slate-300 text-xs focus:outline-none file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-500/20 file:text-indigo-400 hover:file:bg-indigo-500/30 cursor-pointer" />
+              <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="quick-location">Lokasi</label>
+              <input id="quick-location" type="text" bind:value={quickTx.location} placeholder="Malang" class="input-fintech w-full" />
             </div>
           </div>
 
           <div>
-            <span class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Labels</span>
-            <div class="flex flex-wrap gap-2 max-h-24 overflow-y-auto bg-slate-950 p-2.5 rounded-xl border border-slate-800">
+            <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="quick-file">Attachment (Upload File/Struk)</label>
+            <input id="quick-file" type="file" accept="image/*,.pdf" on:change={(e) => selectedFile = e.target.files[0]} class="input-fintech w-full text-xs file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-emerald-500/10 file:text-emerald-400 hover:file:bg-emerald-500/20 cursor-pointer" />
+          </div>
+
+          <div>
+            <span class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2">Labels</span>
+            <div class="flex flex-wrap gap-2 max-h-24 overflow-y-auto bg-zinc-950 p-2.5 rounded-xl border border-zinc-800">
               {#each data.labels as label}
-                <label class="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer bg-slate-900 border border-slate-800 px-2 py-1 rounded-lg">
-                  <input type="checkbox" value={label._id} bind:group={quickTx.labels} class="accent-indigo-500 cursor-pointer" />
+                <label class="flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer bg-zinc-900 border border-zinc-800 px-2 py-1 rounded-lg">
+                  <input type="checkbox" value={label._id} bind:group={quickTx.labels} class="accent-emerald-500 cursor-pointer" />
                   <span class="w-2.5 h-2.5 rounded-full" style="background-color: {label.color}"></span>
                   {label.name}
                 </label>
               {/each}
               {#if data.labels.length === 0}
-                <span class="text-xs text-slate-500">Belum ada label. Kelola di Settings.</span>
+                <span class="text-xs text-zinc-500">Belum ada label. Kelola di Settings.</span>
               {/if}
             </div>
           </div>
 
           <div>
-            <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2" for="quick-note">Catatan (Optional)</label>
-            <input id="quick-note" type="text" bind:value={quickTx.note} placeholder="makan siang di warteg" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5 text-slate-100 focus:outline-none focus:border-indigo-500 transition-colors text-sm" />
+            <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="quick-note">Catatan (Optional)</label>
+            <input id="quick-note" type="text" bind:value={quickTx.note} placeholder="makan siang di warteg" class="input-fintech w-full" />
           </div>
 
           <div class="flex items-center gap-4 pt-4">
             <button type="submit" disabled={isUploading} class="flex-1 btn-premium py-2.5 text-sm font-semibold tracking-wider uppercase">
               {isUploading ? 'Uploading File...' : 'Catat Transaksi'}
             </button>
-            <button type="button" on:click={() => showQuickAddModal = false} class="bg-slate-800 hover:bg-slate-750 text-slate-300 font-semibold py-2.5 px-6 rounded-xl transition-all">Batal</button>
+            <button type="button" on:click={() => showQuickAddModal = false} class="btn-secondary py-2.5 px-6">Batal</button>
           </div>
         </form>
       </div>
     </div>
   {/if}
+
+  <!-- Transaction Detail Modal -->
+  <TransactionDetailModal 
+    isOpen={showDetailModal}
+    tx={selectedDetailTx}
+    currency={data?.user?.defaultCurrency || 'IDR'}
+    categories={data?.categories || []}
+    pockets={data?.pockets || []}
+    labels={data?.labels || []}
+    paymentMethods={data?.paymentMethods || []}
+    on:close={() => { showDetailModal = false; selectedDetailTx = null; }}
+    on:delete={(e) => { handleDeleteTransaction(e.detail.id); showDetailModal = false; selectedDetailTx = null; }}
+  />
 </div>

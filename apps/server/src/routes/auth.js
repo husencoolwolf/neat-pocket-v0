@@ -1,11 +1,37 @@
 import { Hono } from 'hono';
-import { registerUser, loginUser, verifyRefreshToken, generateTokens } from '../services/auth.service.js';
+import { registerUser, loginUser, verifyRefreshToken, generateTokens, completeOnboarding } from '../services/auth.service.js';
 import { User } from '../models/user.js';
 import { requireAuth } from '../middlewares/auth.js';
 import { normalizePhoneNumber } from '../lib/phone.js';
 import { sendOtpToWhatsapp, resolveWaJid, getBotPhone } from '../services/whatsapp.service.js';
 
 const authRouter = new Hono();
+
+/**
+ * Normalizes authentication-related errors to return friendly user-facing messages.
+ * @param {Error|any} error - The caught exception.
+ * @returns {{ message: string, status: number }} Friendly error message and HTTP status code.
+ */
+function normalizeAuthError(error) {
+  let status = error.status || 500;
+  let message = error.message || 'Terjadi kesalahan server internal. Silakan coba beberapa saat lagi.';
+
+  if (error.name === 'ValidationError') {
+    status = 400;
+    message = Object.values(error.errors).map(e => e.message).join(', ');
+  } else if (error.code === 11000 || (error.message && (error.message.includes('E11000') || error.message.includes('Email already exists')))) {
+    status = 409;
+    message = 'Email sudah terdaftar. Silakan gunakan email lain.';
+  } else if (error.code === 121 || (error.message && error.message.includes('Document failed validation'))) {
+    status = 400;
+    message = 'Format data tidak sesuai dengan aturan database. Silakan hubungi administrator.';
+  } else if (status === 500) {
+    console.error('[AUTH ROUTE ERROR]:', error);
+    message = 'Terjadi kesalahan server internal. Silakan coba beberapa saat lagi.';
+  }
+
+  return { message, status };
+}
 
 authRouter.post('/register', async (c) => {
   try {
@@ -19,7 +45,8 @@ authRouter.post('/register', async (c) => {
     const data = await registerUser(body);
     return c.json(data, 201);
   } catch (error) {
-    return c.json({ error: error.message }, error.status || 500);
+    const { message, status } = normalizeAuthError(error);
+    return c.json({ error: message }, status);
   }
 });
 
@@ -32,7 +59,8 @@ authRouter.post('/login', async (c) => {
     const data = await loginUser(body);
     return c.json(data, 200);
   } catch (error) {
-    return c.json({ error: error.message }, error.status || 500);
+    const { message, status } = normalizeAuthError(error);
+    return c.json({ error: message }, status);
   }
 });
 
@@ -78,6 +106,7 @@ authRouter.post('/link-whatsapp', requireAuth, async (c) => {
     }
 
     await User.findByIdAndUpdate(userId, {
+      phone: normalized,
       otpCode: otp,
       otpExpires: otpExpires
     });
@@ -132,6 +161,22 @@ authRouter.post('/verify-whatsapp', requireAuth, async (c) => {
   }
 });
 
+authRouter.post('/onboarding', requireAuth, async (c) => {
+  try {
+    const userId = c.get('userId');
+    const body = await c.req.json().catch(() => ({}));
+    const result = await completeOnboarding({
+      userId,
+      defaultCurrency: body.defaultCurrency,
+      initialBalance: body.initialBalance
+    });
+    return c.json(result, 200);
+  } catch (error) {
+    const { message, status } = normalizeAuthError(error);
+    return c.json({ error: message }, status);
+  }
+});
+
 authRouter.get('/me', requireAuth, async (c) => {
   try {
     const userId = c.get('userId');
@@ -147,6 +192,8 @@ authRouter.get('/me', requireAuth, async (c) => {
       phone: user.phone,
       waJid: user.waJid,
       waVerified: user.waVerified,
+      defaultCurrency: user.defaultCurrency || 'IDR',
+      isOnboarded: user.isOnboarded || false,
       botPhone: botPhone
     }, 200);
   } catch (error) {

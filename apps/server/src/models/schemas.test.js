@@ -58,11 +58,41 @@ describe('Schemas Validation', () => {
   });
 
   /**
+   * Test validating that Transaction schema rejects documents missing categoryId.
+   */
+  it('requires categoryId in Transaction', async () => {
+    const transaction = new Transaction({
+      userId: new mongoose.Types.ObjectId(),
+      paymentMethodId: new mongoose.Types.ObjectId(),
+      type: 'expense',
+      amount: 100,
+      category: 'Food'
+    });
+    await expect(transaction.validate()).rejects.toThrow();
+  });
+
+  /**
+   * Test validating that Transaction schema rejects documents missing paymentMethodId.
+   */
+  it('requires paymentMethodId in Transaction', async () => {
+    const transaction = new Transaction({
+      userId: new mongoose.Types.ObjectId(),
+      categoryId: new mongoose.Types.ObjectId(),
+      type: 'expense',
+      amount: 100,
+      category: 'Food'
+    });
+    await expect(transaction.validate()).rejects.toThrow();
+  });
+
+  /**
    * Test validating that Transaction schema allows zero amount values.
    */
   it('allows zero amount in Transaction', async () => {
     const transaction = new Transaction({
       userId: new mongoose.Types.ObjectId(),
+      categoryId: new mongoose.Types.ObjectId(),
+      paymentMethodId: new mongoose.Types.ObjectId(),
       type: 'expense',
       amount: 0,
       category: 'Food'
@@ -77,6 +107,8 @@ describe('Schemas Validation', () => {
     const validAttachmentId = new mongoose.Types.ObjectId();
     const validTransaction = new Transaction({
       userId: new mongoose.Types.ObjectId(),
+      categoryId: new mongoose.Types.ObjectId(),
+      paymentMethodId: new mongoose.Types.ObjectId(),
       type: 'expense',
       amount: 100,
       category: 'Food',
@@ -87,6 +119,8 @@ describe('Schemas Validation', () => {
 
     const invalidTransaction = new Transaction({
       userId: new mongoose.Types.ObjectId(),
+      categoryId: new mongoose.Types.ObjectId(),
+      paymentMethodId: new mongoose.Types.ObjectId(),
       type: 'expense',
       amount: 100,
       category: 'Food',
@@ -163,6 +197,22 @@ describe('Schemas Validation', () => {
     });
     await expect(validAttachment.validate()).resolves.toBeUndefined();
     expect(validAttachment.mimeType).toBe('image/webp');
+  });
+
+  /**
+   * Test validating PaymentMethod schema rules.
+   */
+  it('validates PaymentMethod schema required fields', async () => {
+    const validPm = new PaymentMethod({
+      name: 'Tunai (Cash)',
+      slug: 'cash',
+      icon: '💵',
+      category: 'cash'
+    });
+    await expect(validPm.validate()).resolves.toBeUndefined();
+
+    const invalidPm = new PaymentMethod({});
+    await expect(invalidPm.validate()).rejects.toThrow();
   });
 });
 

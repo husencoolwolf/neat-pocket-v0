@@ -85,6 +85,7 @@ describe('Auth Routes Integration', () => {
     expect(linkJson.success).toBe(true);
 
     const userInDb = await User.findOne({ email: 'wauser@ex.com' });
+    expect(userInDb.phone).toBe('628123456789');
     expect(userInDb.otpCode).toBeDefined();
     expect(userInDb.otpCode.length).toBe(6);
     expect(userInDb.otpExpires).toBeDefined();
@@ -132,5 +133,89 @@ describe('Auth Routes Integration', () => {
     expect(meJson.waJid).toBe('628123456789@s.whatsapp.net');
     expect(meJson.waVerified).toBe(true);
     expect(meJson.botPhone).toBe('6283125996150');
+  });
+
+  it('POST /api/auth/register fails and returns friendly message on duplicate email registration', async () => {
+    const res1 = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Bob', email: 'bob_duplicate@ex.com', password: 'password123' })
+    });
+    expect(res1.status).toBe(201);
+
+    const res2 = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Bob Duplicate', email: 'bob_duplicate@ex.com', password: 'password123' })
+    });
+    expect(res2.status).toBe(409);
+    const json = await res2.json();
+    expect(json.error).toBe('Email sudah terdaftar. Silakan gunakan email lain.');
+  });
+
+  it('POST /api/auth/onboarding updates currency, sets initial balance, creates transaction and marks user as onboarded', async () => {
+    const regRes = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Onboarding User', email: 'onboard@ex.com', password: 'password123' })
+    });
+    expect(regRes.status).toBe(201);
+    const regJson = await regRes.json();
+    expect(regJson.user.isOnboarded).toBe(false);
+    expect(regJson.user.defaultCurrency).toBe('IDR');
+    const token = regJson.accessToken;
+
+    // Call onboarding endpoint with custom currency and initial balance
+    const onboardRes = await app.request('/api/auth/onboarding', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`
+      },
+      body: JSON.stringify({
+        defaultCurrency: 'USD',
+        initialBalance: 500000
+      })
+    });
+    expect(onboardRes.status).toBe(200);
+    const onboardJson = await onboardRes.json();
+    expect(onboardJson.status).toBe('success');
+    expect(onboardJson.user.isOnboarded).toBe(true);
+    expect(onboardJson.user.defaultCurrency).toBe('USD');
+
+    // Verify GET /me returns updated onboarding status
+    const meRes = await app.request('/api/auth/me', {
+      method: 'GET',
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+    expect(meRes.status).toBe(200);
+    const meJson = await meRes.json();
+    expect(meJson.isOnboarded).toBe(true);
+    expect(meJson.defaultCurrency).toBe('USD');
+  });
+
+  it('POST /api/auth/onboarding falls back to IDR when currency is omitted', async () => {
+    const regRes = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Fallback User', email: 'fallback@ex.com', password: 'password123' })
+    });
+    const regJson = await regRes.json();
+    const token = regJson.accessToken;
+
+    const onboardRes = await app.request('/api/auth/onboarding', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`
+      },
+      body: JSON.stringify({
+        initialBalance: 0
+      })
+    });
+    expect(onboardRes.status).toBe(200);
+    const onboardJson = await onboardRes.json();
+    expect(onboardJson.user.defaultCurrency).toBe('IDR');
+    expect(onboardJson.user.isOnboarded).toBe(true);
   });
 });

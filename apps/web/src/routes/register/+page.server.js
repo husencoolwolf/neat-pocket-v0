@@ -43,6 +43,6 @@ export const actions = {
       return fail(400, { name, email, error: err.message });
     }
 
-    throw redirect(303, '/dashboard');
+    throw redirect(303, '/onboarding');
   }
 };

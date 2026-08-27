@@ -9,6 +9,8 @@ const userSchema = new mongoose.Schema({
   waVerified: { type: Boolean, default: false },
   otpCode: { type: String, default: null },
   otpExpires: { type: Date, default: null },
+  defaultCurrency: { type: String, default: 'IDR' },
+  isOnboarded: { type: Boolean, default: false },
   googleId: { type: String, unique: true, sparse: true },
   facebookId: { type: String, unique: true, sparse: true }
 }, { timestamps: true });

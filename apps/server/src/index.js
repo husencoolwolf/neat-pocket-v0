@@ -11,6 +11,9 @@ import labelRouter from './routes/labels.js';
 import pmRouter from './routes/payment_methods.js';
 import uploadRouter from './routes/upload.js';
 import attachmentRouter from './routes/attachments.js';
+import categoryRouter from './routes/categories.js';
+import { seedMasterCategoriesIfEmpty } from './services/category.service.js';
+import { seedPaymentMethodsIfEmpty } from './services/payment_method.service.js';
 import { startCronJobs } from './cron/assetPriceCron.js';
 import { initWhatsappBot } from './services/whatsapp.service.js';
 
@@ -34,12 +37,15 @@ app.route('/api/labels', labelRouter);
 app.route('/api/payment-methods', pmRouter);
 app.route('/api/upload', uploadRouter);
 app.route('/api/attachments', attachmentRouter);
+app.route('/api/categories', categoryRouter);
 
 const port = parseInt(process.env.PORT || '3001', 10);
 console.log(`Starting server on port ${port}...`);
 
 if (process.env.NODE_ENV !== 'test') {
-  connectDB().then(() => {
+  connectDB().then(async () => {
+    await seedMasterCategoriesIfEmpty();
+    await seedPaymentMethodsIfEmpty();
     startCronJobs();
     initWhatsappBot();
     const server = serve({

@@ -11,9 +11,81 @@ import { WASession } from '../models/wa_session.js';
 import { normalizePhoneNumber } from '../lib/phone.js';
 import { parseReceiptImage } from './gemini.service.js';
 import { optimizeAndSaveImage } from './image.service.js';
-import { createTransaction } from './finance.service.js';
+import { createTransaction, INDONESIAN_CATEGORY_ALIASES } from './finance.service.js';
+import { Category, Subcategory, ensureUserCategories, getUserCategoryTree } from './category.service.js';
+import { PaymentMethod } from '../models/payment_method.js';
+import { seedPaymentMethodsIfEmpty } from './payment_method.service.js';
 import { USyncQuery } from '@whiskeysockets/baileys/lib/WAUSync/USyncQuery.js';
 import { USyncUser } from '@whiskeysockets/baileys/lib/WAUSync/USyncUser.js';
+
+/**
+ * Mapping dictionary of Indonesian and international payment method terms to standard slugs.
+ */
+export const PAYMENT_METHOD_ALIASES = {
+  cash: 'cash',
+  tunai: 'cash',
+  uang: 'cash',
+  kontan: 'cash',
+  qris: 'qris',
+  qr: 'qris',
+  debit: 'debit_card',
+  'kartu debit': 'debit_card',
+  kredit: 'credit_card',
+  'kartu kredit': 'credit_card',
+  cc: 'credit_card',
+  transfer: 'bank_transfer',
+  tf: 'bank_transfer',
+  bca: 'bank_transfer',
+  mandiri: 'bank_transfer',
+  bri: 'bank_transfer',
+  bni: 'bank_transfer',
+  cimb: 'bank_transfer',
+  jago: 'bank_transfer',
+  seabank: 'bank_transfer',
+  va: 'bank_transfer',
+  'virtual account': 'bank_transfer',
+  gopay: 'e_wallet',
+  ovo: 'e_wallet',
+  dana: 'e_wallet',
+  shopeepay: 'e_wallet',
+  linkaja: 'e_wallet',
+  ewallet: 'e_wallet',
+  'e-wallet': 'e_wallet',
+  paylater: 'paylater',
+  spaylater: 'paylater',
+  kredivo: 'paylater',
+  akulaku: 'paylater',
+  autodebit: 'auto_debit',
+  'auto debit': 'auto_debit',
+  'debit otomatis': 'auto_debit'
+};
+
+/**
+ * Matches keyword in text against standard payment method aliases.
+ * @param {string} [text] - Text to inspect.
+ * @returns {Promise<object>} The matched PaymentMethod document.
+ */
+export async function findPaymentMethodByKeyword(text) {
+  await seedPaymentMethodsIfEmpty();
+  let matchedSlug = 'cash';
+
+  if (text && typeof text === 'string') {
+    const lower = text.toLowerCase();
+    for (const [keyword, slug] of Object.entries(PAYMENT_METHOD_ALIASES)) {
+      const regex = new RegExp(`\\b${keyword}\\b`, 'i');
+      if (regex.test(lower)) {
+        matchedSlug = slug;
+        break;
+      }
+    }
+  }
+
+  let pm = await PaymentMethod.findOne({ slug: matchedSlug, isActive: true });
+  if (!pm) {
+    pm = await PaymentMethod.findOne({ slug: 'cash', isActive: true }) || await PaymentMethod.findOne({ isActive: true });
+  }
+  return pm;
+}
 
 /**
  * Strips companion device suffix and returns the base JID.
@@ -292,8 +364,7 @@ export async function handleIncomingMessage(m) {
       await sock.sendMessage(senderJid, { text: 'Format salah. Gunakan: *.verify [6-digit-otp]*' });
       return;
     }
-    const senderPhone = phone;
-    const pendingUser = await User.findOne({ otpCode: otp, phone: senderPhone, otpExpires: { $gt: new Date() } });
+    const pendingUser = await User.findOne({ otpCode: otp, otpExpires: { $gt: new Date() } });
     if (!pendingUser) {
       await sock.sendMessage(senderJid, { text: '❌ Kode OTP tidak valid atau sudah kedaluwarsa. Silakan minta kode baru dari aplikasi web.' });
       return;
@@ -363,17 +434,25 @@ export async function handleActiveSession(senderJid, user, body, session) {
         userId: user._id,
         type: session.pendingData.type || 'expense',
         amount: session.pendingData.amount,
+        categoryId: session.pendingData.categoryId,
+        subcategoryId: session.pendingData.subcategoryId,
         category: session.pendingData.category,
+        categoryId: session.pendingData.categoryId,
+        subcategoryId: session.pendingData.subcategoryId,
+        category: session.pendingData.category,
+        paymentMethodId: session.pendingData.paymentMethodId,
         note: session.pendingData.note,
         date: session.pendingData.date,
         receiptImageUrl: session.pendingData.receiptImageUrl,
         attachments: session.pendingData.attachments || [],
-        pocketId: null,
         source: 'whatsapp'
       });
+      const populatedTx = await Transaction.findById(tx.transaction._id).populate('pocketId');
+      const pocketName = populatedTx?.pocketId?.name || 'Uang Tunai';
+      const typeLabel = tx.transaction.type === 'income' ? 'Pemasukan' : 'Pengeluaran';
       await WASession.findByIdAndDelete(session._id);
       await sock.sendMessage(senderJid, {
-        text: `✅ Tersimpan! Pengeluaran Rp ${tx.transaction.amount.toLocaleString('id-ID')} di ${tx.transaction.category} (${tx.transaction.note || ''}).`
+        text: `✅ Tersimpan! ${typeLabel} Rp ${tx.transaction.amount.toLocaleString('id-ID')} di ${tx.transaction.category} (${tx.transaction.note || ''}) ke pocket *${pocketName}*.`
       });
     } else if (!isNaN(choice) && choice >= 1 && choice <= pocketChoices.length) {
       const selectedPocket = pocketChoices[choice - 1];
@@ -381,7 +460,10 @@ export async function handleActiveSession(senderJid, user, body, session) {
         userId: user._id,
         type: session.pendingData.type || 'expense',
         amount: session.pendingData.amount,
+        categoryId: session.pendingData.categoryId,
+        subcategoryId: session.pendingData.subcategoryId,
         category: session.pendingData.category,
+        paymentMethodId: session.pendingData.paymentMethodId,
         note: session.pendingData.note,
         date: session.pendingData.date,
         receiptImageUrl: session.pendingData.receiptImageUrl,
@@ -389,14 +471,17 @@ export async function handleActiveSession(senderJid, user, body, session) {
         pocketId: selectedPocket.id,
         source: 'whatsapp'
       });
+      const typeLabel = tx.transaction.type === 'income' ? 'Pemasukan' : 'Pengeluaran';
       await WASession.findByIdAndDelete(session._id);
       await sock.sendMessage(senderJid, {
-        text: `✅ Tersimpan! Pengeluaran Rp ${tx.transaction.amount.toLocaleString('id-ID')} di ${tx.transaction.category} (${tx.transaction.note || ''}) ke pocket *${selectedPocket.name}*.`
+        text: `✅ Tersimpan! ${typeLabel} Rp ${tx.transaction.amount.toLocaleString('id-ID')} di ${tx.transaction.category} (${tx.transaction.note || ''}) ke pocket *${selectedPocket.name}*.`
       });
     } else {
-      let errorMsg = 'Silakan balas *SIMPAN* untuk menyimpan transaksi, atau *BATAL* untuk membatalkan.';
+      const defaultChoice = pocketChoices.find(p => p.name.includes('(Default)')) || pocketChoices[0];
+      const defaultName = defaultChoice ? defaultChoice.name.replace(' (Default)', '') : 'Uang Tunai';
+      let errorMsg = `Silakan balas *SIMPAN* untuk menyimpan ke pocket default (*${defaultName}*), atau *BATAL* untuk membatalkan.`;
       if (pocketChoices.length > 0) {
-        errorMsg = `⚠️ Pilihan tidak valid. Silakan balas dengan angka 1 sampai ${pocketChoices.length}, atau balas *SIMPAN* untuk menyimpan tanpa pocket, atau *BATAL*.`;
+        errorMsg = `⚠️ Pilihan tidak valid. Silakan balas dengan angka 1 sampai ${pocketChoices.length}, atau balas *SIMPAN* untuk menyimpan ke pocket default (*${defaultName}*), atau *BATAL*.`;
       }
       await sock.sendMessage(senderJid, { text: errorMsg });
     }
@@ -414,11 +499,13 @@ export async function handleActiveSession(senderJid, user, body, session) {
     }
 
     const selectedPocket = choices[choice - 1];
-    const tx = await createTransaction({
+    const defaultPm = await findPaymentMethodByKeyword('cash');
+    await createTransaction({
       userId: user._id,
       type: 'saving',
       amount: session.pendingData.amount,
       category: 'Tabungan',
+      paymentMethodId: defaultPm._id,
       note: `Topup Pocket ${selectedPocket.name}`,
       pocketId: selectedPocket.id,
       source: 'whatsapp'
@@ -442,13 +529,23 @@ export async function handleActiveSession(senderJid, user, body, session) {
     }
 
     const pockets = await Pocket.find({ userId: user._id });
-    const pocketChoices = pockets.map(p => ({ id: p._id.toString(), name: p.name }));
+    const pocketChoices = pockets.map(p => ({
+      id: p._id.toString(),
+      name: p.isDefault ? `${p.name} (Default)` : p.name
+    }));
+    const defaultPocket = pockets.find(p => p.isDefault) || pockets[0];
+    const defaultPocketName = defaultPocket ? defaultPocket.name : 'Uang Tunai';
+
+    const matchedPm = await findPaymentMethodByKeyword(session.pendingData.note);
 
     session.state = 'pending_confirm';
     session.pendingData = {
       type: 'expense',
       amount,
       category: 'Lainnya',
+      paymentMethodId: matchedPm._id,
+      paymentMethodName: matchedPm.name,
+      paymentMethodIcon: matchedPm.icon,
       note: session.pendingData.note || 'Struk Belanja (Manual)',
       receiptImageUrl: session.pendingData.receiptImageUrl,
       attachments: session.pendingData.attachments || [],
@@ -460,13 +557,13 @@ export async function handleActiveSession(senderJid, user, body, session) {
     if (pocketChoices.length > 0) {
       pocketInstructions = '\n\nPilih Pocket untuk mencatat pengeluaran ini:\n' +
         pocketChoices.map((p, idx) => `${idx + 1}. ${p.name}`).join('\n') +
-        '\n\nKetik angka pilihan (contoh: *1*), atau balas *SIMPAN* jika tidak ingin menggunakan pocket, atau balas *BATAL* untuk membatalkan.';
+        `\n\nKetik angka pilihan (contoh: *1*), atau balas *SIMPAN* untuk menggunakan pocket default (*${defaultPocketName}*), atau balas *BATAL* untuk membatalkan.`;
     } else {
-      pocketInstructions = '\n\nBalas *SIMPAN* untuk menyimpan transaksi, atau *BATAL* untuk membatalkan.';
+      pocketInstructions = `\n\nBalas *SIMPAN* untuk menyimpan ke pocket default (*${defaultPocketName}*), atau *BATAL* untuk membatalkan.`;
     }
 
     await sock.sendMessage(senderJid, {
-      text: `💰 Total Belanja: *Rp ${amount.toLocaleString('id-ID')}*${pocketInstructions}`
+      text: `💰 Total: *Rp ${amount.toLocaleString('id-ID')}*\n💳 Metode: *${matchedPm.icon || '💳'} ${matchedPm.name}*\n📝 Catatan: *${session.pendingData.note}*${pocketInstructions}`
     });
     return;
   }
@@ -493,7 +590,9 @@ export async function processImageMessage(senderJid, user, phone, imageMsg) {
     let parsed;
 
     try {
-      parsed = await parseReceiptImage(buffer, imageMsg.mimetype || 'image/jpeg');
+      await ensureUserCategories(user._id);
+      const categoryTree = await getUserCategoryTree(user._id);
+      parsed = await parseReceiptImage(buffer, imageMsg.mimetype || 'image/jpeg', categoryTree);
     } catch (geminiError) {
       console.error('Gemini processing failed, initiating manual amount fallback:', geminiError);
 
@@ -539,7 +638,44 @@ export async function processImageMessage(senderJid, user, phone, imageMsg) {
     }
 
     const pockets = await Pocket.find({ userId: user._id });
-    const pocketChoices = pockets.map(p => ({ id: p._id.toString(), name: p.name }));
+    const pocketChoices = pockets.map(p => ({
+      id: p._id.toString(),
+      name: p.isDefault ? `${p.name} (Default)` : p.name
+    }));
+    const defaultPocket = pockets.find(p => p.isDefault) || pockets[0];
+    const defaultPocketName = defaultPocket ? defaultPocket.name : 'Uang Tunai';
+
+    const isIncome = parsed.type === 'income';
+    const txType = isIncome ? 'income' : 'expense';
+    const defaultCategory = isIncome ? 'Salary & Wages' : 'Food & Beverage';
+
+    const userCategories = await Category.find({ userId: user._id, isArchived: { $ne: true } });
+    let matchedCategory = null;
+    if (parsed.category) {
+      const targetName = parsed.category.trim().toLowerCase();
+      matchedCategory = userCategories.find(c => c.name.toLowerCase() === targetName);
+      if (!matchedCategory && INDONESIAN_CATEGORY_ALIASES[targetName]) {
+        const alias = INDONESIAN_CATEGORY_ALIASES[targetName].toLowerCase();
+        matchedCategory = userCategories.find(c => c.name.toLowerCase() === alias);
+      }
+    }
+
+    if (!matchedCategory) {
+      matchedCategory = userCategories.find(c => c.name.toLowerCase() === defaultCategory.toLowerCase()) || userCategories.find(c => c.type === txType) || userCategories[0];
+    }
+
+    let matchedSubcategory = null;
+    if (matchedCategory && parsed.subcategory) {
+      const subcategories = await Subcategory.find({
+        userId: user._id,
+        categoryId: matchedCategory._id,
+        isArchived: { $ne: true }
+      });
+      const targetSubName = parsed.subcategory.trim().toLowerCase();
+      matchedSubcategory = subcategories.find(s => s.name.toLowerCase() === targetSubName) || null;
+    }
+
+    const matchedPm = await findPaymentMethodByKeyword(parsed.payment_method || note);
 
     await WASession.deleteMany({ userId: user._id, phone });
     await WASession.create({
@@ -547,9 +683,15 @@ export async function processImageMessage(senderJid, user, phone, imageMsg) {
       phone,
       state: 'pending_confirm',
       pendingData: {
-        type: 'expense',
+        type: txType,
         amount: parsed.amount,
-        category: parsed.category || 'Belanja',
+        categoryId: matchedCategory?._id,
+        subcategoryId: matchedSubcategory?._id || null,
+        category: matchedCategory?.name || parsed.category || defaultCategory,
+        subcategory: matchedSubcategory?.name || null,
+        paymentMethodId: matchedPm._id,
+        paymentMethodName: matchedPm.name,
+        paymentMethodIcon: matchedPm.icon,
         note: note,
         date: txDate,
         receiptImageUrl: url,
@@ -560,15 +702,19 @@ export async function processImageMessage(senderJid, user, phone, imageMsg) {
     });
 
     let pocketInstructions = '';
+    const typeLabel = isIncome ? 'Pemasukan' : 'Pengeluaran';
+    const actionLabel = isIncome ? 'memasukkan pemasukan' : 'mencatat pengeluaran';
     if (pocketChoices.length > 0) {
-      pocketInstructions = '\n\nPilih Pocket untuk mencatat pengeluaran ini:\n' +
+      pocketInstructions = `\n\nPilih Pocket untuk ${actionLabel} ini:\n` +
         pocketChoices.map((p, idx) => `${idx + 1}. ${p.name}`).join('\n') +
-        '\n\nKetik angka pilihan (contoh: *1*), atau balas *SIMPAN* jika tidak ingin menggunakan pocket, atau balas *BATAL* untuk membatalkan.';
+        `\n\nKetik angka pilihan (contoh: *1*), atau balas *SIMPAN* untuk menggunakan pocket default (*${defaultPocketName}*), atau balas *BATAL* untuk membatalkan.`;
     } else {
-      pocketInstructions = '\n\nBalas *SIMPAN* untuk menyimpan transaksi, atau *BATAL* untuk membatalkan.';
+      pocketInstructions = `\n\nBalas *SIMPAN* untuk menyimpan ke pocket default (*${defaultPocketName}*), atau *BATAL* untuk membatalkan.`;
     }
 
-    const replyText = `🏪 *${parsed.merchant || 'Struk Belanja'}*\n💰 Total: *Rp ${parsed.amount.toLocaleString('id-ID')}*\n📂 Kategori: *${parsed.category || 'Belanja'}*\n📅 Tanggal Struk: *${txDate.toLocaleDateString('id-ID')}*\n📝 Catatan: *${note}*${pocketInstructions}`;
+    const headerIcon = isIncome ? '💰' : '🏪';
+    const categoryDisplay = `${matchedCategory?.name || parsed.category}${matchedSubcategory ? ` (${matchedSubcategory.name})` : ''}`;
+    const replyText = `${headerIcon} *${parsed.merchant || (isIncome ? 'Bukti Pemasukan' : 'Struk Belanja')}*\n💰 Total: *Rp ${parsed.amount.toLocaleString('id-ID')} (${typeLabel})*\n📂 Kategori: *${categoryDisplay}*\n💳 Metode: *${matchedPm.icon || '💳'} ${matchedPm.name}*\n📅 Tanggal: *${txDate.toLocaleDateString('id-ID')}*\n📝 Catatan: *${note}*${pocketInstructions}`;
     await sock.sendMessage(senderJid, { text: replyText });
 
   } catch (error) {
@@ -600,24 +746,30 @@ async function processTextCommand(senderJid, user, body) {
     const note = args.slice(2).join(' ');
     if (isNaN(amount) || amount <= 0 || !note) {
       await sock.sendMessage(senderJid, {
-        text: `Format salah. Gunakan:\n*${command} [jumlah] [catatan]*\nContoh: *${command} 50000 makan siang*`
+        text: `Format salah. Gunakan:\n*${command} [jumlah] [catatan]*\nContoh: *${command} 50000 makan siang qris*`
       });
       return;
     }
     const txType = command === 'catat' ? 'expense' : 'income';
     const category = txType === 'expense' ? 'Lainnya' : 'Gaji';
+    const matchedPm = await findPaymentMethodByKeyword(note);
     
-    await createTransaction({
+    const result = await createTransaction({
       userId: user._id,
       type: txType,
       amount,
       category,
+      paymentMethodId: matchedPm._id,
       note,
       source: 'whatsapp'
     });
 
+    const populatedTx = await Transaction.findById(result.transaction._id).populate('pocketId');
+    const pocketName = populatedTx?.pocketId?.name || 'Uang Tunai';
+    const resolvedCategory = result.transaction.category || category;
+
     await sock.sendMessage(senderJid, {
-      text: `✅ Berhasil dicatat: *Rp ${amount.toLocaleString('id-ID')}* untuk *${note}* (${txType === 'expense' ? 'Pengeluaran' : 'Pemasukan'}).`
+      text: `✅ Berhasil dicatat: *Rp ${amount.toLocaleString('id-ID')}* (${txType === 'expense' ? 'Pengeluaran' : 'Pemasukan'} - ${resolvedCategory}) via *${matchedPm.icon || '💳'} ${matchedPm.name}* di pocket *${pocketName}*.`
     });
     return;
   }

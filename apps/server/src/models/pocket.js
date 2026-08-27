@@ -13,6 +13,7 @@ const pocketSchema = new mongoose.Schema({
   totalUnits: { type: Number, default: null },
   lastPricePerUnit: { type: Number, default: null },
   lastPriceUpdatedAt: { type: Date, default: null },
+  currency: { type: String, default: 'IDR' },
   isDefault: { type: Boolean, default: false }
 }, { timestamps: true });
 

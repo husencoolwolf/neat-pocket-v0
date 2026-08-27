@@ -26,23 +26,35 @@ describe('pocket details loader', () => {
 
     apiFetch.mockImplementation(async (url) => {
       if (url.includes('/entries')) return mockEntries;
-      return mockPocket;
+      if (url === '/api/pockets/p1') return mockPocket;
+      return { data: [] };
     });
 
     const result = await load({ params: { id: 'p1' }, cookies: mockCookies });
 
     expect(result).toEqual({
       pocket: mockPocket,
-      entries: mockEntries.data
+      entries: mockEntries.data,
+      pockets: [],
+      categories: [],
+      labels: [],
+      paymentMethods: []
     });
-    expect(apiFetch).toHaveBeenCalledTimes(2);
+    expect(apiFetch).toHaveBeenCalledTimes(6);
   });
 
   it('delegates to handleLoadError when apiFetch throws an error', async () => {
     const fetchError = new Error('Unauthorized');
     apiFetch.mockRejectedValueOnce(fetchError);
 
-    const defaultData = { pocket: null, entries: [] };
+    const defaultData = {
+      pocket: null,
+      entries: [],
+      pockets: [],
+      categories: [],
+      labels: [],
+      paymentMethods: []
+    };
     const expectedFallback = { ...defaultData, error: true };
     handleLoadError.mockReturnValueOnce(expectedFallback);
 

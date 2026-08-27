@@ -48,7 +48,7 @@ export async function fetchYahooPrice(ticker) {
 
 // Synchronize a single pocket's asset price and balance
 export async function updateSinglePocketPrice(pocket, usdRate) {
-  if (pocket.kind === 'cash') return;
+  if (!pocket || pocket.kind === 'cash') return pocket;
 
   try {
     let unitPriceInIdr = null;
@@ -60,9 +60,10 @@ export async function updateSinglePocketPrice(pocket, usdRate) {
       if (!pocket.assetTicker) {
         throw new Error(`Asset ticker is missing on pocket ${pocket._id}`);
       }
+      const actualUsdRate = usdRate || (await getUsdToIdrRate());
       const { price, currency } = await fetchYahooPrice(pocket.assetTicker);
       if (currency === 'USD') {
-        unitPriceInIdr = price * usdRate;
+        unitPriceInIdr = price * actualUsdRate;
       } else {
         unitPriceInIdr = price; // Assume currency is already in IDR (e.g. BBCA.JK)
       }
@@ -78,7 +79,9 @@ export async function updateSinglePocketPrice(pocket, usdRate) {
     }
   } catch (e) {
     console.error(`Failed to sync price for pocket ${pocket._id} (${pocket.name}):`, e.message);
+    throw e;
   }
+  return pocket;
 }
 
 // Iterate and sync all non-cash pockets

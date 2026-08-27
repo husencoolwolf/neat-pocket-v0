@@ -4,8 +4,15 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['Inter', 'sans-serif'],
-        heading: ['Outfit', 'sans-serif']
+        sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        heading: ['Outfit', 'Inter', 'sans-serif']
+      },
+      colors: {
+        surface: {
+          50: '#f8fafc',
+          900: '#12161f',
+          950: '#090b0e'
+        }
       }
     },
   },

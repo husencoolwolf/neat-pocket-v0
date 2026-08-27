@@ -60,24 +60,15 @@ describe('API Routes for Labels & Payment Methods', () => {
     expect(delRes.status).toBe(200);
   });
 
-  it('performs CRUD operations on Payment Methods', async () => {
-    const res = await app.request('/api/payment-methods', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      },
-      body: JSON.stringify({ name: 'Debit Card', isDefault: true })
-    });
-    expect(res.status).toBe(201);
-    const pm = await res.json();
-    expect(pm.isDefault).toBe(true);
-
+  it('retrieves system master Payment Methods', async () => {
     const getRes = await app.request('/api/payment-methods', {
       headers: { 'Authorization': `Bearer ${token}` }
     });
     expect(getRes.status).toBe(200);
     const list = await getRes.json();
-    expect(list.data.length).toBe(1);
+    expect(list.data.length).toBeGreaterThanOrEqual(9);
+    expect(list.data.some(pm => pm.slug === 'cash')).toBe(true);
+    expect(list.data.some(pm => pm.slug === 'qris')).toBe(true);
+    expect(list.data.some(pm => pm.slug === 'bank_transfer')).toBe(true);
   });
 });

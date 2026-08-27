@@ -6,6 +6,10 @@ import { Pocket } from '../models/pocket.js';
 import { WASession } from '../models/wa_session.js';
 import { Transaction } from '../models/transaction.js';
 import { Attachment } from '../models/attachment.js';
+import { Category } from '../models/category.js';
+import { Subcategory } from '../models/subcategory.js';
+import { CategoryMaster } from '../models/category_master.js';
+import { SubcategoryMaster } from '../models/subcategory_master.js';
 import { 
   resolveWaJid, 
   setSockForTesting, 
@@ -265,6 +269,10 @@ describe('WhatsApp Integration Tests with Mocks', () => {
     await WASession.deleteMany({});
     await Transaction.deleteMany({});
     await Attachment.deleteMany({});
+    await Category.deleteMany({});
+    await Subcategory.deleteMany({});
+    await CategoryMaster.deleteMany({});
+    await SubcategoryMaster.deleteMany({});
     await disconnectDB();
   });
 
@@ -279,6 +287,10 @@ describe('WhatsApp Integration Tests with Mocks', () => {
     await WASession.deleteMany({});
     await Transaction.deleteMany({});
     await Attachment.deleteMany({});
+    await Category.deleteMany({});
+    await Subcategory.deleteMany({});
+    await CategoryMaster.deleteMany({});
+    await SubcategoryMaster.deleteMany({});
 
     user = new User({ 
       name: 'John Doe', 
@@ -317,7 +329,8 @@ describe('WhatsApp Integration Tests with Mocks', () => {
     parseReceiptImage.mockResolvedValue({
       merchant: 'Alfamart',
       amount: 25000,
-      category: 'Belanja',
+      category: 'Shopping & Personal',
+      subcategory: 'Household Supplies',
       date: '2026-08-15'
     });
 
@@ -331,11 +344,24 @@ describe('WhatsApp Integration Tests with Mocks', () => {
     // Verify optimizeAndSaveImage call
     expect(optimizeAndSaveImage).toHaveBeenCalledWith(expect.any(Buffer), 'receipt.jpg', user._id);
 
+    // Verify parseReceiptImage was called with buffer, mimetype, and categoryTree
+    expect(parseReceiptImage).toHaveBeenCalledWith(
+      expect.any(Buffer),
+      'image/jpeg',
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'Shopping & Personal' })
+      ])
+    );
+
     // Verify session creation
     const session = await WASession.findOne({ userId: user._id });
     expect(session).toBeDefined();
     expect(session.state).toBe('pending_confirm');
     expect(session.pendingData.amount).toBe(25000);
+    expect(session.pendingData.category).toBe('Shopping & Personal');
+    expect(session.pendingData.subcategory).toBe('Household Supplies');
+    expect(session.pendingData.categoryId).toBeDefined();
+    expect(session.pendingData.subcategoryId).toBeDefined();
     expect(session.pendingData.attachments[0].toString()).toBe(mockAttachmentId.toString());
     expect(session.pendingData.pocketChoices).toHaveLength(2);
     expect(session.pendingData.pocketChoices[0].name).toBe('Pocket Makanan');
@@ -345,6 +371,7 @@ describe('WhatsApp Integration Tests with Mocks', () => {
     expect(sentMessages).toHaveLength(2);
     expect(sentMessages[0].content.text).toContain('Memproses struk belanja Anda');
     expect(sentMessages[1].content.text).toContain('Alfamart');
+    expect(sentMessages[1].content.text).toContain('Shopping & Personal (Household Supplies)');
     expect(sentMessages[1].content.text).toContain('Pocket Makanan');
     expect(sentMessages[1].content.text).toContain('Pocket Transport');
     expect(sentMessages[1].content.text).toContain('SIMPAN');
@@ -406,7 +433,7 @@ describe('WhatsApp Integration Tests with Mocks', () => {
 
     // Check message sent
     expect(sentMessages).toHaveLength(1);
-    expect(sentMessages[0].content.text).toContain('Total Belanja: *Rp 50.000*');
+    expect(sentMessages[0].content.text).toContain('Total: *Rp 50.000*');
     expect(sentMessages[0].content.text).toContain('Pocket Makanan');
     expect(sentMessages[0].content.text).toContain('Pocket Transport');
   });
@@ -470,13 +497,14 @@ describe('WhatsApp Integration Tests with Mocks', () => {
     const txs = await Transaction.find({ userId: user._id });
     expect(txs).toHaveLength(1);
     expect(txs[0].amount).toBe(45000);
-    expect(txs[0].pocketId).toBeNull();
+    expect(txs[0].pocketId).toBeDefined();
     expect(txs[0].attachments[0].toString()).toBe(mockAttachmentId.toString());
 
     // Verify success message
     expect(sentMessages).toHaveLength(1);
     expect(sentMessages[0].content.text).toContain('Tersimpan');
     expect(sentMessages[0].content.text).toContain('Rp 45.000');
+    expect(sentMessages[0].content.text).toContain('ke pocket');
   });
 
   it('handleActiveSession in pending_confirm creates transaction with selected pocket when replying choice number', async () => {
@@ -521,8 +549,55 @@ describe('WhatsApp Integration Tests with Mocks', () => {
 
     // Verify success message
     expect(sentMessages).toHaveLength(1);
-    expect(sentMessages[0].content.text).toContain('Tersimpan');
+    expect(sentMessages[0].content.text).toContain('Tersimpan! Pengeluaran');
     expect(sentMessages[0].content.text).toContain('ke pocket *Pocket Transport*');
+  });
+
+  it('handleActiveSession in pending_confirm creates income transaction and increases pocket balance', async () => {
+    const mockAttachmentId = new mongoose.Types.ObjectId();
+    const session = new WASession({
+      userId: user._id,
+      phone: '628123456789',
+      state: 'pending_confirm',
+      pendingData: {
+        type: 'income',
+        amount: 9600000,
+        category: 'Gaji',
+        note: 'Gaji Bulanan PINETOP TECHNOLOGI',
+        date: new Date(),
+        receiptImageUrl: '/uploads/salary.webp',
+        attachments: [mockAttachmentId],
+        pocketChoices: [
+          { id: pocket1._id.toString(), name: 'Pocket Makanan' },
+          { id: pocket2._id.toString(), name: 'Pocket Transport' }
+        ]
+      },
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000)
+    });
+    await session.save();
+
+    await handleActiveSession('628123456789@s.whatsapp.net', user, '1', session);
+
+    // Verify session is deleted
+    const updatedSession = await WASession.findOne({ userId: user._id });
+    expect(updatedSession).toBeNull();
+
+    // Verify transaction created
+    const txs = await Transaction.find({ userId: user._id });
+    expect(txs).toHaveLength(1);
+    expect(txs[0].type).toBe('income');
+    expect(txs[0].amount).toBe(9600000);
+    expect(txs[0].category).toBe('Salary & Wages');
+    expect(txs[0].pocketId.toString()).toBe(pocket1._id.toString());
+
+    // Pocket balance should INCREASE for income
+    const updatedPocket1 = await Pocket.findById(pocket1._id);
+    expect(updatedPocket1.currentBalance).toBe(500000 + 9600000);
+
+    // Verify success message uses Pemasukan label
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0].content.text).toContain('Tersimpan! Pemasukan');
+    expect(sentMessages[0].content.text).toContain('ke pocket *Pocket Makanan*');
   });
 
   it('handleActiveSession in pending_confirm sends validation error on invalid input', async () => {
@@ -560,7 +635,7 @@ describe('WhatsApp Integration Tests with Mocks', () => {
   });
 
   describe('.verify OTP Verification Security tests', () => {
-    it('successfully verifies user when sender JID matches the registered user phone', async () => {
+    it('successfully verifies user and binds JID when valid OTP is provided', async () => {
       // 1. Create a pending user
       const pendingUser = new User({
         name: 'Pending User',
@@ -601,19 +676,50 @@ describe('WhatsApp Integration Tests with Mocks', () => {
       expect(sentMessages[0].content.text).toContain('berhasil terhubung');
     });
 
-    it('rejects OTP verification if sender JID does not match the registered user phone JID', async () => {
-      // 1. Create a pending user
+    it('successfully verifies user messaging from a LID JID', async () => {
       const pendingUser = new User({
-        name: 'Pending User 2',
-        email: 'pending2@example.com',
+        name: 'Lid User',
+        email: 'lid@example.com',
         phone: '628999999999',
-        otpCode: '654321',
+        otpCode: '112233',
         otpExpires: new Date(Date.now() + 10 * 60 * 1000),
         waVerified: false
       });
       await pendingUser.save();
 
-      // 2. Mock incoming message from mismatch JID '628111111111@s.whatsapp.net'
+      const m = {
+        type: 'notify',
+        messages: [{
+          key: {
+            remoteJid: '263371689615545@lid',
+            fromMe: false
+          },
+          message: {
+            conversation: '.verify 112233'
+          }
+        }]
+      };
+
+      await handleIncomingMessage(m);
+
+      const updatedUser = await User.findOne({ email: 'lid@example.com' });
+      expect(updatedUser.waVerified).toBe(true);
+      expect(updatedUser.waJid).toBe('263371689615545@lid');
+      expect(updatedUser.otpCode).toBeNull();
+    });
+
+    it('rejects OTP verification if OTP code is invalid or expired', async () => {
+      // 1. Create an expired OTP user
+      const pendingUser = new User({
+        name: 'Pending User 2',
+        email: 'pending2@example.com',
+        phone: '628999999999',
+        otpCode: '654321',
+        otpExpires: new Date(Date.now() - 1000), // already expired
+        waVerified: false
+      });
+      await pendingUser.save();
+
       const m = {
         type: 'notify',
         messages: [{
@@ -627,18 +733,78 @@ describe('WhatsApp Integration Tests with Mocks', () => {
         }]
       };
 
-      // 3. Call handleIncomingMessage
       await handleIncomingMessage(m);
 
-      // 4. Verify user is STILL unverified (account takeover rejected)
       const updatedUser = await User.findOne({ email: 'pending2@example.com' });
       expect(updatedUser.waVerified).toBe(false);
       expect(updatedUser.otpCode).toBe('654321');
 
-      // 5. Verify rejection message was sent to the attacker JID
       expect(sentMessages).toHaveLength(1);
       expect(sentMessages[0].jid).toBe('628111111111@s.whatsapp.net');
-      expect(sentMessages[0].content.text).toContain('OTP tidak valid atau sudah kedaluwarsa');
+      expect(sentMessages[0].content.text).toContain('Kode OTP tidak valid atau sudah kedaluwarsa');
+    });
+  });
+
+  describe('processTextCommand tests for catat and masuk', () => {
+    it('catat creates expense transaction and responds with resolved category and payment method', async () => {
+      const m = {
+        type: 'notify',
+        messages: [{
+          key: {
+            remoteJid: '628123456789@s.whatsapp.net',
+            fromMe: false
+          },
+          message: {
+            conversation: 'catat 50000 makan siang ayam bakar via qris'
+          }
+        }]
+      };
+
+      await handleIncomingMessage(m);
+
+      const txs = await Transaction.find({ userId: user._id });
+      expect(txs).toHaveLength(1);
+      expect(txs[0].type).toBe('expense');
+      expect(txs[0].amount).toBe(50000);
+      expect(txs[0].note).toBe('makan siang ayam bakar via qris');
+      expect(txs[0].category).toBe('Others & Adjustments');
+      expect(txs[0].categoryId).toBeDefined();
+      expect(txs[0].paymentMethodId).toBeDefined();
+
+      expect(sentMessages).toHaveLength(1);
+      expect(sentMessages[0].content.text).toContain('Berhasil dicatat: *Rp 50.000*');
+      expect(sentMessages[0].content.text).toContain('Pengeluaran - Others & Adjustments');
+      expect(sentMessages[0].content.text).toContain('QRIS / QR Payment');
+    });
+
+    it('masuk creates income transaction and responds with resolved category', async () => {
+      const m = {
+        type: 'notify',
+        messages: [{
+          key: {
+            remoteJid: '628123456789@s.whatsapp.net',
+            fromMe: false
+          },
+          message: {
+            conversation: 'masuk 2500000 bonus freelance proyek'
+          }
+        }]
+      };
+
+      await handleIncomingMessage(m);
+
+      const txs = await Transaction.find({ userId: user._id });
+      expect(txs).toHaveLength(1);
+      expect(txs[0].type).toBe('income');
+      expect(txs[0].amount).toBe(2500000);
+      expect(txs[0].category).toBe('Salary & Wages');
+      expect(txs[0].categoryId).toBeDefined();
+      expect(txs[0].paymentMethodId).toBeDefined();
+
+      expect(sentMessages).toHaveLength(1);
+      expect(sentMessages[0].content.text).toContain('Berhasil dicatat: *Rp 2.500.000*');
+      expect(sentMessages[0].content.text).toContain('Pemasukan - Salary & Wages');
+      expect(sentMessages[0].content.text).toContain('Tunai (Cash)');
     });
   });
 });

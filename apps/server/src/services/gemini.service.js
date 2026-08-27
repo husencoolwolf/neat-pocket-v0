@@ -1,39 +1,63 @@
+/**
+ * @fileoverview Gemini AI Receipt Parsing Service.
+ * Follows Laravel Clean Architecture & Modularity Principles.
+ * Provides helper functions for prompt generation, response text cleaning,
+ * and JSON validation, coordinated by a high-level orchestrator.
+ */
+
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
-
 dotenv.config();
 
-const apiKey = process.env.GEMINI_API_KEY;
-// Initialize Google Gen AI client only if API key is provided
-const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
+// Initialize Google Gemini API Client
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || 'test-key' });
 
 /**
- * Checks if the service is currently running in mock/test mode.
+ * Checks if the service should operate in mock mode.
  * 
- * Why: This allows local development and unit test suites to run without making actual API calls
- * to Google Gemini, avoiding rate limits, token costs, and requiring API keys for test runners.
+ * Why: In test environments or when no valid API key is present, mock mode allows
+ * tests and offline development to run deterministically without network calls.
  * 
- * @param {object|null} aiClient - The initialized GoogleGenAI client instance.
- * @returns {boolean} True if the service should use mock data, false otherwise.
+ * @param {object} [genAIInstance] - Optional instance to inspect.
+ * @returns {boolean} True if running in test environment or with placeholder key.
  */
-export function isReceiptParsingMockMode(aiClient) {
-  return process.env.NODE_ENV === 'test' || !aiClient;
+export function isReceiptParsingMockMode(genAIInstance = ai) {
+  return process.env.NODE_ENV === 'test' || !process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'test-key' || !genAIInstance;
 }
 
 /**
- * Returns structured mock receipt details for testing or fallback mode.
+ * Returns mock receipt data for test environments.
  * 
- * @returns {{ merchant: string, amount: number, date: string, category: string, items: string[], confidence: number }} The mock receipt details.
+ * @returns {{ merchant: string, amount: number, date: string, type: string, category: string, subcategory: string|null, payment_method: string, items: string[], confidence: number }} The mock receipt details.
  */
 export function getReceiptParsingMockData() {
   return {
     merchant: 'Alfamart Mock',
     amount: 87500,
     date: new Date().toISOString().split('T')[0],
-    category: 'Belanja',
+    type: 'expense',
+    category: 'Shopping & Personal',
+    subcategory: 'Household Supplies',
+    payment_method: 'cash',
     items: ['Air Mineral', 'Roti'],
     confidence: 0.95
   };
+}
+
+/**
+ * Formats the user's category tree into an instruction string for Gemini prompt.
+ * 
+ * @param {Array<object>} [userCategoryTree] - List of user categories with populated subcategories.
+ * @returns {string} Formatted available categories string.
+ */
+export function formatUserCategoryTreeForPrompt(userCategoryTree) {
+  if (!Array.isArray(userCategoryTree) || userCategoryTree.length === 0) {
+    return '';
+  }
+  const formattedTree = userCategoryTree
+    .map(cat => `- ${cat.name} (${cat.type}): ${(cat.subcategories || []).map(s => s.name).join(', ') || 'No subcategories'}`)
+    .join('\n');
+  return `\nAVAILABLE CATEGORIES & SUBCATEGORIES:\n${formattedTree}\n`;
 }
 
 /**
@@ -42,20 +66,34 @@ export function getReceiptParsingMockData() {
  * Why: Giving specific JSON schemas and categories minimizes output variance and ensures
  * that parsed fields map correctly to database fields.
  * 
+ * @param {Array<object>|null} [userCategoryTree=null] - Optional hierarchical category list.
  * @returns {string} The system instruction prompt.
  */
-export function generatePromptForReceiptParsing() {
-  return `Kamu adalah asisten pencatatan keuangan. Analisis gambar struk/receipt/bukti transfer ini dan ekstrak informasi berikut dalam format JSON.
+export function generatePromptForReceiptParsing(userCategoryTree = null) {
+  const hasCategoryTree = Array.isArray(userCategoryTree) && userCategoryTree.length > 0;
+  const availableCategoriesBlock = hasCategoryTree ? formatUserCategoryTreeForPrompt(userCategoryTree) : '';
+  
+  const categoryInstruction = hasCategoryTree
+    ? `"category": "Exact Category Name matching one from the list above",\n  "subcategory": "Exact Subcategory Name matching one from the list above under that category, or null if none match"`
+    : `"category": "kategori yang paling sesuai dari: Gaji, Pemasukan, Makan, Belanja, Transport, Kesehatan, Hiburan, Tagihan, Transfer, Investasi, Lainnya",\n  "subcategory": null`;
 
+  return `Kamu adalah asisten pencatatan keuangan cerdas. Analisis gambar struk belanja / receipt / slip gaji / bukti transfer ini dan ekstrak informasi berikut dalam format JSON.
+
+PENTING: Tentukan secara akurat apakah ini adalah pengeluaran (expense) atau pemasukan (income).
+- Gunakan type "income" jika ini adalah bukti transfer masuk, penerimaan dana, slip gaji, payroll, pembayaran masuk ke rekening pengguna, cashback, atau hasil penjualan.
+- Gunakan type "expense" jika ini adalah struk belanja toko/resto, bukti pembayaran tagihan, pembelian barang/jasa, atau transfer uang keluar.
+${availableCategoriesBlock}
 Kembalikan HANYA JSON tanpa penjelasan tambahan markdown codeblocks (\`\`\`json):
 {
-  "merchant": "nama toko/merchant (string)",
+  "merchant": "nama toko / merchant / pengirim dana / perusahaan (string)",
   "amount": angka_total_dalam_rupiah (number, tanpa titik/koma),
   "date": "YYYY-MM-DD",
-  "category": "kategori yang paling sesuai dari: Makan, Belanja, Transport, Kesehatan, Hiburan, Tagihan, Transfer, Lainnya",
+  "type": "expense atau income (string, default: expense)",
+  ${categoryInstruction},
+  "payment_method": "metode pembayaran (pilih salah satu: cash, bank_transfer, qris, debit_card, credit_card, e_wallet, paylater, auto_debit, other, default: cash)",
   "items": [
     { 
-      "name": "nama item (string)", 
+      "name": "nama item / rincian pembayaran (string)", 
       "quantity": jumlah_item (number, default 1 jika tidak tertulis), 
       "price": harga_total_untuk_item_tersebut_dalam_rupiah (number, tanpa titik/koma) 
     }
@@ -63,7 +101,7 @@ Kembalikan HANYA JSON tanpa penjelasan tambahan markdown codeblocks (\`\`\`json)
   "confidence": 0.0-1.0
 }
 
-Jika gambar bukan struk/receipt/bukti transfer, kembalikan: { "error": "bukan struk" }`;
+Jika gambar bukan struk/receipt/bukti transfer/slip transaksi, kembalikan: { "error": "bukan struk" }`;
 }
 
 /**
@@ -112,6 +150,28 @@ export function parseAndValidateReceiptResponse(jsonText) {
       throw new Error('Gambar terdeteksi bukan struk/bukti transfer valid');
     }
 
+    if (parsed && typeof parsed === 'object') {
+      const isIncome = parsed.type === 'income' || 
+                       parsed.category === 'Gaji' || 
+                       parsed.category === 'Pemasukan' ||
+                       parsed.category === 'Salary & Wages';
+      parsed.type = isIncome ? 'income' : 'expense';
+
+      if (!parsed.category || typeof parsed.category !== 'string' || !parsed.category.trim()) {
+        parsed.category = isIncome ? 'Salary & Wages' : 'Food & Beverage';
+      } else {
+        parsed.category = parsed.category.trim();
+      }
+
+      parsed.subcategory = (parsed.subcategory && typeof parsed.subcategory === 'string' && parsed.subcategory.trim())
+        ? parsed.subcategory.trim()
+        : null;
+
+      parsed.payment_method = (parsed.payment_method && typeof parsed.payment_method === 'string' && parsed.payment_method.trim())
+        ? parsed.payment_method.trim().toLowerCase()
+        : 'cash';
+    }
+
     return parsed;
   } catch (err) {
     console.error('[GEMINI SERVICE] JSON Parsing failed. Raw string was:', jsonText);
@@ -127,10 +187,11 @@ export function parseAndValidateReceiptResponse(jsonText) {
  * 
  * @param {Buffer} buffer - Raw image buffer.
  * @param {string} mimeType - Image mime type (e.g. image/jpeg, image/png).
+ * @param {Array<object>|null} [userCategoryTree=null] - Optional user category tree.
  * @returns {Promise<object>} Extracted structured data.
  * @throws {Error} If the parsing fails due to API errors, JSON parsing, or validation.
  */
-export async function parseReceiptImage(buffer, mimeType) {
+export async function parseReceiptImage(buffer, mimeType, userCategoryTree = null) {
   // 1. Check if mock/test mode is active
   if (isReceiptParsingMockMode(ai)) {
     console.log('[GEMINI SERVICE] Running in MOCK mode. Returning mock receipt data.');
@@ -138,7 +199,7 @@ export async function parseReceiptImage(buffer, mimeType) {
   }
 
   // 2. Build instructions and parameters
-  const prompt = generatePromptForReceiptParsing();
+  const prompt = generatePromptForReceiptParsing(userCategoryTree);
   const base64Data = buffer.toString('base64');
 
   const models = ['gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-2.5-flash'];
