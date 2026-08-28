@@ -110,7 +110,8 @@
             <div>
               <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="new-kind">Kind (Aset)</label>
               <select id="new-kind" bind:value={newPocket.kind} class="input-fintech w-full">
-                <option value="cash">Cash (IDR)</option>
+                <option value="cash">Cash / Tunai (IDR)</option>
+                <option value="rekening">Rekening Bank (IDR)</option>
                 <option value="gold">Gold (Emas)</option>
                 <option value="stock">Stock (Saham)</option>
                 <option value="crypto">Crypto</option>

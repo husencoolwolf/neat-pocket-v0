@@ -32,6 +32,33 @@ describe('Schemas Validation', () => {
   });
 
   /**
+   * Test validating that Pocket schema accepts valid kind values including 'rekening'.
+   */
+  it('accepts valid kind values in Pocket including rekening', async () => {
+    const validKinds = ['cash', 'rekening', 'gold', 'stock', 'crypto'];
+    for (const kind of validKinds) {
+      const pocket = new Pocket({
+        userId: new mongoose.Types.ObjectId(),
+        name: `Pocket ${kind}`,
+        kind
+      });
+      await expect(pocket.validate()).resolves.toBeUndefined();
+    }
+  });
+
+  /**
+   * Test validating that Pocket schema rejects invalid kind values.
+   */
+  it('rejects invalid kind in Pocket', async () => {
+    const pocket = new Pocket({
+      userId: new mongoose.Types.ObjectId(),
+      name: 'Invalid Pocket',
+      kind: 'property'
+    });
+    await expect(pocket.validate()).rejects.toThrow();
+  });
+
+  /**
    * Test validating that Transaction schema rejects invalid transaction type values.
    */
   it('requires valid type in Transaction', async () => {

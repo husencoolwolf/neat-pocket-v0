@@ -9,11 +9,11 @@
   let topupUnits = '1';
   let topupPricePerUnit = '';
   let topupAmount = '';
-  let topupDate = new Date().toISOString().split('T')[0];
+  let topupDate = formatDateTimeLocal(new Date());
   let topupNote = '';
   let topupPaymentMethodId = '';
 
-  import { formatCurrency, formatCompactNumber } from '$lib/format.js';
+  import { formatCurrency, formatCompactNumber, formatDateTimeLocal } from '$lib/format.js';
 
   let isSyncingPrice = false;
   let selectedDetailTx = null;
@@ -37,14 +37,15 @@
   $: entries = data.entries || [];
   $: paymentMethods = data.paymentMethods || [];
 
+  $: isAssetPocket = pocket && pocket.kind !== 'cash' && pocket.kind !== 'rekening';
   $: defaultPaymentMethodId = (paymentMethods.find(pm => pm.slug === 'cash')?._id || paymentMethods[0]?._id) || '';
 
   function openTopupModal() {
-    topupDate = new Date().toISOString().split('T')[0];
+    topupDate = formatDateTimeLocal(new Date());
     topupPaymentMethodId = defaultPaymentMethodId;
     topupNote = pocket?.kind === 'gold' ? `Beli Emas ${pocket?.name || ''}` : `Top-up ${pocket?.name || ''}`;
     
-    if (pocket?.kind !== 'cash') {
+    if (isAssetPocket) {
       topupMode = 'units';
       topupUnits = '1';
       topupPricePerUnit = pocket?.lastPricePerUnit ? String(pocket.lastPricePerUnit) : '2725000';
@@ -83,7 +84,7 @@
   }
 
   async function handleSyncPrice() {
-    if (!pocket || pocket.kind === 'cash') return;
+    if (!isAssetPocket) return;
     isSyncingPrice = true;
     try {
       await apiFetch(`/api/pockets/${pocket._id}/sync-price`, { method: 'POST' });
@@ -323,17 +324,17 @@
     </div>
 
     <!-- Overview Cards -->
-    <div class="grid grid-cols-1 sm:grid-cols-2 {pocket.kind !== 'cash' ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-5">
+    <div class="grid grid-cols-1 sm:grid-cols-2 {isAssetPocket ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-5">
       <!-- Valuation -->
       <div class="card-premium">
         <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-          {pocket.kind !== 'cash' ? 'Valuasi Pasar Saat Ini' : 'Saldo Kas Pocket'}
+          {isAssetPocket ? 'Valuasi Pasar Saat Ini' : (pocket.kind === 'rekening' ? 'Saldo Rekening Pocket' : 'Saldo Kas Pocket')}
         </span>
         <h3 class="text-2xl font-extrabold font-heading mt-2 text-teal-400">{formatIdr(currentMarketValuation)}</h3>
       </div>
 
       <!-- Units / Asset Type -->
-      {#if pocket.kind !== 'cash'}
+      {#if isAssetPocket}
         <div class="card-premium">
           <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
             {pocket.kind === 'gold' ? 'Kuantitas Emas Dimiliki' : 'Unit Dimiliki'}
@@ -361,7 +362,9 @@
       {:else}
         <div class="card-premium">
           <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Jenis Pocket</span>
-          <h3 class="text-2xl font-extrabold font-heading mt-2 text-zinc-200 capitalize">Cash (Tunai)</h3>
+          <h3 class="text-2xl font-extrabold font-heading mt-2 text-zinc-200 capitalize">
+            {pocket.kind === 'rekening' ? 'Rekening Bank' : 'Cash (Tunai)'}
+          </h3>
         </div>
 
         <div class="card-premium">
@@ -374,9 +377,9 @@
     </div>
 
     <!-- Chart & Details Grid -->
-    <div class="grid grid-cols-1 {pocket.kind !== 'cash' ? 'lg:grid-cols-3' : ''} gap-6">
+    <div class="grid grid-cols-1 {isAssetPocket ? 'lg:grid-cols-3' : ''} gap-6">
       <!-- SVG Area Chart -->
-      <div class="{pocket.kind !== 'cash' ? 'lg:col-span-2' : ''} card-premium flex flex-col justify-between">
+      <div class="{isAssetPocket ? 'lg:col-span-2' : ''} card-premium flex flex-col justify-between">
         <div class="flex items-center justify-between mb-3">
           <h3 class="text-base font-bold font-heading text-zinc-100">Grafik Saldo (14 Hari Terakhir)</h3>
           <!-- Top Right Legend -->
@@ -519,7 +522,7 @@
       </div>
 
       <!-- Details Card for non-cash pocket -->
-      {#if pocket.kind !== 'cash'}
+      {#if isAssetPocket}
         <div class="card-premium h-fit space-y-4">
           <div class="flex items-center justify-between">
             <h3 class="text-base font-bold font-heading text-zinc-100">
@@ -640,28 +643,28 @@
       <div class="bg-[#12161f] border border-zinc-800 w-full max-w-lg rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6">
         <div class="flex items-center justify-between">
           <h3 class="text-xl font-bold font-heading text-zinc-100 flex items-center gap-2">
-            <span>{pocket.kind === 'gold' ? '🪙' : '🏦'}</span>
-            <span>{pocket.kind === 'gold' ? 'Beli / Tambah Emas' : (pocket.kind === 'cash' ? 'Top-up Tabungan Tunai' : 'Beli / Tambah Aset')}</span>
+            <span>{pocket.kind === 'gold' ? '🪙' : (pocket.kind === 'rekening' ? '🏦' : '💵')}</span>
+            <span>{pocket.kind === 'gold' ? 'Beli / Tambah Emas' : (pocket.kind === 'rekening' ? 'Top-up Rekening Bank' : (pocket.kind === 'cash' ? 'Top-up Tabungan Tunai' : 'Beli / Tambah Aset'))}</span>
           </h3>
           <button type="button" on:click={() => showModal = false} class="text-zinc-500 hover:text-zinc-300 text-lg">✕</button>
         </div>
 
         <form on:submit|preventDefault={handleTopup} class="space-y-4">
-          <!-- Tanggal Transaksi -->
+          <!-- Tanggal & Jam Transaksi -->
           <div>
-            <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="topup-date">Tanggal Transaksi (Date Picker)</label>
+            <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="topup-date">Tanggal & Jam Transaksi</label>
             <input
               id="topup-date"
-              type="date"
+              type="datetime-local"
               required
               bind:value={topupDate}
               on:click={(e) => { const el = /** @type {HTMLInputElement} */ (e.currentTarget); if (el.showPicker) el.showPicker(); }}
               class="input-fintech w-full cursor-pointer text-sm font-medium"
             />
-            <span class="text-[10px] text-zinc-500 mt-1 block">Bisa pilih tanggal pembelian lampau dari kalender jika membeli di masa lalu</span>
+            <span class="text-[10px] text-zinc-500 mt-1 block">Bisa pilih tanggal dan jam pembelian lampau dari kalender jika membeli di masa lalu</span>
           </div>
 
-          {#if pocket.kind !== 'cash'}
+          {#if isAssetPocket}
             <!-- Mode Toggle -->
             <div class="flex items-center gap-2 bg-zinc-900/90 p-1.5 rounded-xl border border-zinc-800">
               <button
@@ -778,7 +781,8 @@
             <div>
               <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="edit-kind">Kind (Aset)</label>
               <select id="edit-kind" bind:value={editData.kind} class="input-fintech w-full">
-                <option value="cash">Cash (IDR)</option>
+                <option value="cash">Cash / Tunai (IDR)</option>
+                <option value="rekening">Rekening Bank (IDR)</option>
                 <option value="gold">Gold (Emas)</option>
                 <option value="stock">Stock (Saham)</option>
                 <option value="crypto">Crypto</option>

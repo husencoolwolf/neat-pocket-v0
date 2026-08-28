@@ -1,6 +1,6 @@
 <script>
   import { createEventDispatcher } from 'svelte';
-  import { formatCurrency } from '$lib/format.js';
+  import { formatCurrency, formatDateTimeLocal, formatDateTime } from '$lib/format.js';
   import { apiFetch } from '$lib/api.js';
   import { invalidateAll } from '$app/navigation';
 
@@ -45,17 +45,9 @@
     const catId = tx.categoryId?._id || tx.categoryId || '';
     const subId = tx.subcategoryId?._id || tx.subcategoryId || '';
     
-    let dateStr = '';
-    if (tx.date) {
-      const d = new Date(tx.date);
-      if (!isNaN(d.getTime())) {
-        dateStr = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().split('T')[0];
-      }
-    }
-
     editType = tx.type || 'expense';
     editAmount = tx.amount || 0;
-    editDate = dateStr;
+    editDate = tx.date ? formatDateTimeLocal(tx.date) : formatDateTimeLocal(new Date());
     editPocketId = (typeof tx.pocketId === 'object' ? tx.pocketId?._id : tx.pocketId) || (pockets.find(p => p.isDefault)?._id || pockets[0]?._id || '');
     editCompositeKey = `${catId}:${subId}`;
     editCounterparty = tx.counterparty || '';
@@ -214,25 +206,6 @@
   }
 
   /**
-   * Formats date string into Indonesian readable format with full day and time.
-   * @param {string|Date} dateStr - Date string or instance.
-   * @returns {string} Formatted localized date and time string.
-   */
-  function formatDateTime(dateStr) {
-    if (!dateStr) return '-';
-    const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return '-';
-    return d.toLocaleDateString('id-ID', {
-      weekday: 'long',
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  }
-
-  /**
    * Handles keyboard escape key to close modal.
    * @param {KeyboardEvent} event - Keyboard event.
    */
@@ -324,10 +297,10 @@
                 <input id="edit-amount" type="number" required bind:value={editAmount} placeholder="50000" class="input-fintech w-full" />
               </div>
               <div>
-                <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="edit-date">Tanggal</label>
+                <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="edit-date">Tanggal & Jam</label>
                 <input
                   id="edit-date"
-                  type="date"
+                  type="datetime-local"
                   bind:value={editDate}
                   on:click={(e) => { const el = /** @type {HTMLInputElement} */ (e.currentTarget); if (el.showPicker) el.showPicker(); }}
                   class="input-fintech w-full text-xs cursor-pointer"

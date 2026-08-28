@@ -48,7 +48,7 @@ export async function fetchYahooPrice(ticker) {
 
 // Synchronize a single pocket's asset price and balance
 export async function updateSinglePocketPrice(pocket, usdRate) {
-  if (!pocket || pocket.kind === 'cash') return pocket;
+  if (!pocket || pocket.kind === 'cash' || pocket.kind === 'rekening') return pocket;
 
   try {
     let unitPriceInIdr = null;

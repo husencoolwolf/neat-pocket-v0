@@ -1,7 +1,7 @@
 <script>
   import { apiFetch } from '$lib/api.js';
   import { invalidateAll } from '$app/navigation';
-  import { formatCurrency } from '$lib/format.js';
+  import { formatCurrency, formatDateTimeLocal } from '$lib/format.js';
   import TransactionDetailModal from '$lib/components/TransactionDetailModal.svelte';
   export let data;
 
@@ -33,7 +33,7 @@
       counterparty: '',
       paymentMethodId: defaultPaymentMethodId,
       location: '',
-      date: new Date().toISOString().split('T')[0]
+      date: formatDateTimeLocal(new Date())
     };
   }
 
@@ -300,10 +300,10 @@
               <input id="quick-amount" type="number" required bind:value={quickTx.amount} placeholder="50000" class="input-fintech w-full" />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="quick-date">Tanggal</label>
+              <label class="block text-xs font-semibold text-zinc-400 uppercase tracking-wider mb-2" for="quick-date">Tanggal & Jam</label>
               <input
                 id="quick-date"
-                type="date"
+                type="datetime-local"
                 bind:value={quickTx.date}
                 on:click={(e) => { const el = /** @type {HTMLInputElement} */ (e.currentTarget); if (el.showPicker) el.showPicker(); }}
                 class="input-fintech w-full text-xs cursor-pointer"
