@@ -349,5 +349,41 @@ describe('Finance Service Logic', () => {
       expect(refreshedPocket1.currentBalance).toBe(100000); // Reverted 20000
       expect(refreshedPocket2.currentBalance).toBe(30000);  // Deducted 20000
     });
+
+    it('correctly handles transactions with rekening bank pocket type', async () => {
+      const bankPocket = new Pocket({
+        userId: user._id,
+        name: 'BCA Rekening',
+        kind: 'rekening',
+        currentBalance: 500000
+      });
+      await bankPocket.save();
+
+      // Test top-up (saving) to rekening pocket
+      const savingTx = await createTransaction({
+        userId: user._id,
+        type: 'saving',
+        amount: 250000,
+        category: 'Investments & Capital',
+        pocketId: bankPocket._id
+      });
+      expect(savingTx.pocketEntry.units).toBeNull();
+      expect(savingTx.pocketEntry.pricePerUnitAtTime).toBeNull();
+
+      const bankAfterSaving = await Pocket.findById(bankPocket._id);
+      expect(bankAfterSaving.currentBalance).toBe(750000);
+
+      // Test expense from rekening pocket
+      await createTransaction({
+        userId: user._id,
+        type: 'expense',
+        amount: 150000,
+        category: 'Bills & Utilities',
+        pocketId: bankPocket._id
+      });
+
+      const bankAfterExpense = await Pocket.findById(bankPocket._id);
+      expect(bankAfterExpense.currentBalance).toBe(600000);
+    });
   });
 });

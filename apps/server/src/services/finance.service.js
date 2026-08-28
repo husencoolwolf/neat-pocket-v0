@@ -383,6 +383,17 @@ export async function getOrCreateDefaultPocket(userId, session) {
 }
 
 /**
+ * Determines whether a pocket is an investment/asset pocket requiring unit tracking.
+ * Cash and Rekening pockets are monetary fiat pockets and do not track units.
+ *
+ * @param {object|null} pocket - The pocket model instance.
+ * @returns {boolean} True if the pocket is an asset (gold, stock, crypto).
+ */
+export function isAssetPocket(pocket) {
+  return !!(pocket && pocket.kind !== 'cash' && pocket.kind !== 'rekening');
+}
+
+/**
  * Executes transaction creation logic including pocket balance calculation, pocket entry generation,
  * and monthly summary updates.
  *
@@ -439,7 +450,7 @@ async function executeCreateTransaction({ userId, type, amount, categoryId, subc
   let effectiveUnits = units ? parseFloat(units) : null;
   let effectivePricePerUnit = pricePerUnit ? parseFloat(pricePerUnit) : null;
 
-  if (pocket && pocket.kind !== 'cash' && type === 'saving') {
+  if (pocket && isAssetPocket(pocket) && type === 'saving') {
     if (!amount && effectiveUnits && effectivePricePerUnit) {
       amount = effectiveUnits * effectivePricePerUnit;
     }
@@ -453,7 +464,7 @@ async function executeCreateTransaction({ userId, type, amount, categoryId, subc
 
   if (pocket) {
     if (type === 'saving' || type === 'income') {
-      if (type === 'saving' && pocket.kind !== 'cash') {
+      if (type === 'saving' && isAssetPocket(pocket)) {
         const addedUnits = effectiveUnits || 0;
         if (addedUnits > 0) {
           pocket.totalUnits = (pocket.totalUnits || 0) + addedUnits;
@@ -499,8 +510,8 @@ async function executeCreateTransaction({ userId, type, amount, categoryId, subc
       userId,
       transactionId: transaction._id,
       amountIdr: amount,
-      units: pocket.kind !== 'cash' ? (effectiveUnits || null) : null,
-      pricePerUnitAtTime: pocket.kind !== 'cash' ? (effectivePricePerUnit || (effectiveUnits > 0 ? (amount / effectiveUnits) : null)) : null,
+      units: isAssetPocket(pocket) ? (effectiveUnits || null) : null,
+      pricePerUnitAtTime: isAssetPocket(pocket) ? (effectivePricePerUnit || (effectiveUnits > 0 ? (amount / effectiveUnits) : null)) : null,
       note: note || 'Pocket Topup',
       date: date || new Date()
     });
@@ -565,7 +576,7 @@ async function executeDeleteTransaction(transactionId, userId, session) {
     if (pocket) {
       if (transaction.type === 'saving' || transaction.type === 'income') {
         pocket.currentBalance -= transaction.amount;
-        if (transaction.type === 'saving' && pocket.kind !== 'cash') {
+        if (transaction.type === 'saving' && isAssetPocket(pocket)) {
           const price = pocket.lastPricePerUnit || 0;
           if (price > 0) {
             pocket.totalUnits = Math.max(0, (pocket.totalUnits || 0) - (transaction.amount / price));
@@ -656,7 +667,7 @@ async function executeEditTransaction(transactionId, userId, updateData, session
     if (oldPocket) {
       if (existingTx.type === 'saving' || existingTx.type === 'income') {
         oldPocket.currentBalance -= existingTx.amount;
-        if (existingTx.type === 'saving' && oldPocket.kind !== 'cash') {
+        if (existingTx.type === 'saving' && isAssetPocket(oldPocket)) {
           const price = oldPocket.lastPricePerUnit || 0;
           if (price > 0) {
             oldPocket.totalUnits = Math.max(0, (oldPocket.totalUnits || 0) - (existingTx.amount / price));
@@ -679,7 +690,7 @@ async function executeEditTransaction(transactionId, userId, updateData, session
     }
     if (newType === 'saving' || newType === 'income') {
       targetPocket.currentBalance += newAmount;
-      if (newType === 'saving' && targetPocket.kind !== 'cash') {
+      if (newType === 'saving' && isAssetPocket(targetPocket)) {
         const price = targetPocket.lastPricePerUnit || 0;
         if (price > 0) {
           const addedUnits = newAmount / price;
@@ -705,8 +716,8 @@ async function executeEditTransaction(transactionId, userId, updateData, session
     if (existingEntry) {
       existingEntry.pocketId = newPocketId;
       existingEntry.amountIdr = newAmount;
-      existingEntry.units = (targetPocket && targetPocket.kind !== 'cash') ? addedUnits : null;
-      existingEntry.pricePerUnitAtTime = (targetPocket && targetPocket.kind !== 'cash') ? price : null;
+      existingEntry.units = isAssetPocket(targetPocket) ? addedUnits : null;
+      existingEntry.pricePerUnitAtTime = isAssetPocket(targetPocket) ? price : null;
       existingEntry.note = updateData.note !== undefined ? updateData.note : existingTx.note;
       existingEntry.date = newDate;
       await existingEntry.save(sessionOpt);
@@ -717,8 +728,8 @@ async function executeEditTransaction(transactionId, userId, updateData, session
         userId,
         transactionId: existingTx._id,
         amountIdr: newAmount,
-        units: targetPocket.kind !== 'cash' ? addedUnits : null,
-        pricePerUnitAtTime: targetPocket.kind !== 'cash' ? price : null,
+        units: isAssetPocket(targetPocket) ? addedUnits : null,
+        pricePerUnitAtTime: isAssetPocket(targetPocket) ? price : null,
         note: updateData.note !== undefined ? updateData.note : 'Pocket Topup',
         date: newDate
       });

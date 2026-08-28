@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import mongoose from 'mongoose';
 import { connectDB, disconnectDB } from '../lib/db.js';
 import { User } from '../models/user.js';
@@ -20,7 +20,8 @@ import {
   processImageMessage,
   handleActiveSession,
   getCleanJid,
-  handleIncomingMessage
+  handleIncomingMessage,
+  sendHumanizedMessage
 } from './whatsapp.service.js';
 import { optimizeAndSaveImage } from './image.service.js';
 import { parseReceiptImage } from './gemini.service.js';
@@ -49,6 +50,16 @@ vi.mock('@whiskeysockets/baileys', async (importOriginal) => {
 
 describe('WhatsApp Service Unit Tests', () => {
   const originalEnv = process.env.NODE_ENV;
+
+  beforeEach(() => {
+    process.env.NODE_ENV = 'test';
+    setSockForTesting(null);
+  });
+
+  afterEach(() => {
+    process.env.NODE_ENV = 'test';
+    setSockForTesting(null);
+  });
 
   afterAll(() => {
     process.env.NODE_ENV = originalEnv;
@@ -243,6 +254,45 @@ describe('WhatsApp Service Unit Tests', () => {
       expect(getCleanJid(null)).toBe('');
     });
   });
+
+  describe('sendHumanizedMessage human behavior simulation tests', () => {
+    it('returns undefined if sock is not set', async () => {
+      setSockForTesting(null);
+      const result = await sendHumanizedMessage('628123456789@s.whatsapp.net', { text: 'Hello' });
+      expect(result).toBeUndefined();
+    });
+
+    it('sends read receipt, typing presence updates, and dispatches message', async () => {
+      const readMessagesMock = vi.fn().mockResolvedValue(undefined);
+      const sendPresenceUpdateMock = vi.fn().mockResolvedValue(undefined);
+      const sendMessageMock = vi.fn().mockResolvedValue({ key: { id: 'test-msg-id' } });
+
+      const testSock = {
+        readMessages: readMessagesMock,
+        sendPresenceUpdate: sendPresenceUpdateMock,
+        sendMessage: sendMessageMock
+      };
+      setSockForTesting(testSock);
+
+      const msgKey = { remoteJid: '628123456789@s.whatsapp.net', id: 'incoming-123' };
+      const result = await sendHumanizedMessage('628123456789@s.whatsapp.net', { text: 'Bot reply' }, { messageKey: msgKey });
+
+      expect(readMessagesMock).toHaveBeenCalledWith([msgKey]);
+      expect(sendPresenceUpdateMock).toHaveBeenCalledWith('composing', '628123456789@s.whatsapp.net');
+      expect(sendPresenceUpdateMock).toHaveBeenCalledWith('paused', '628123456789@s.whatsapp.net');
+      expect(sendMessageMock).toHaveBeenCalledWith('628123456789@s.whatsapp.net', { text: 'Bot reply' });
+      expect(result).toEqual({ key: { id: 'test-msg-id' } });
+    });
+
+    it('handles sock without readMessages or sendPresenceUpdate gracefully', async () => {
+      const sendMessageMock = vi.fn().mockResolvedValue({ key: { id: 'test-msg-id' } });
+      setSockForTesting({ sendMessage: sendMessageMock });
+
+      const result = await sendHumanizedMessage('628123456789@s.whatsapp.net', { text: 'Fallback reply' });
+      expect(sendMessageMock).toHaveBeenCalledWith('628123456789@s.whatsapp.net', { text: 'Fallback reply' });
+      expect(result).toEqual({ key: { id: 'test-msg-id' } });
+    });
+  });
 });
 
 describe('WhatsApp Integration Tests with Mocks', () => {
@@ -255,6 +305,8 @@ describe('WhatsApp Integration Tests with Mocks', () => {
   beforeAll(async () => {
     await connectDB();
     mockSock = {
+      readMessages: vi.fn().mockResolvedValue(undefined),
+      sendPresenceUpdate: vi.fn().mockResolvedValue(undefined),
       sendMessage: vi.fn().mockImplementation(async (jid, content) => {
         sentMessages.push({ jid, content });
         return { key: { id: 'mock-msg-id' } };

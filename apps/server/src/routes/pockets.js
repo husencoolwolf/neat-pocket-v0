@@ -38,7 +38,7 @@ pocketRouter.post('/', async (c) => {
     const pocket = new Pocket({ userId, ...body });
     await pocket.save();
 
-    if (pocket.kind !== 'cash') {
+    if (pocket.kind !== 'cash' && pocket.kind !== 'rekening') {
       try {
         await updateSinglePocketPrice(pocket);
       } catch (err) {
@@ -65,7 +65,7 @@ pocketRouter.put('/:id', async (c) => {
     const pocket = await Pocket.findOneAndUpdate({ _id: id, userId }, body, { new: true });
     if (!pocket) return c.json({ error: 'Pocket not found' }, 404);
 
-    if (pocket.kind !== 'cash') {
+    if (pocket.kind !== 'cash' && pocket.kind !== 'rekening') {
       try {
         await updateSinglePocketPrice(pocket);
       } catch (err) {
@@ -124,8 +124,8 @@ pocketRouter.post('/:id/sync-price', async (c) => {
     const pocket = await Pocket.findOne({ _id: id, userId });
     if (!pocket) return c.json({ error: 'Pocket not found' }, 404);
 
-    if (pocket.kind === 'cash') {
-      return c.json({ message: 'Cash pockets do not require price synchronization', pocket });
+    if (pocket.kind === 'cash' || pocket.kind === 'rekening') {
+      return c.json({ message: 'Cash/rekening pockets do not require price synchronization', pocket });
     }
 
     await updateSinglePocketPrice(pocket);

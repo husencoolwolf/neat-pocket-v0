@@ -6,7 +6,7 @@ const pocketSchema = new mongoose.Schema({
   description: { type: String, default: null },
   icon: { type: String, default: null },
   color: { type: String, default: null },
-  kind: { type: String, enum: ['cash', 'gold', 'stock', 'crypto'], required: true },
+  kind: { type: String, enum: ['cash', 'rekening', 'gold', 'stock', 'crypto'], required: true },
   targetAmount: { type: Number, default: null },
   currentBalance: { type: Number, default: 0 },
   assetTicker: { type: String, default: null },
