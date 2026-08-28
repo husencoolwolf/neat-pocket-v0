@@ -1,9 +1,31 @@
 <script>
+  import { onMount } from 'svelte';
   import { apiFetch } from '$lib/api.js';
   import { invalidateAll } from '$app/navigation';
   import { formatCurrency, formatDateTimeLocal } from '$lib/format.js';
   import TransactionDetailModal from '$lib/components/TransactionDetailModal.svelte';
   export let data;
+
+  let hideBalance = true;
+
+  onMount(() => {
+    try {
+      const stored = localStorage.getItem('neat_hide_balance');
+      if (stored !== null) {
+        hideBalance = stored === 'true';
+      }
+    } catch (e) {}
+  });
+
+  /**
+   * Toggles balance visibility state and persists the preference in localStorage.
+   */
+  function toggleHideBalance() {
+    hideBalance = !hideBalance;
+    try {
+      localStorage.setItem('neat_hide_balance', String(hideBalance));
+    } catch (e) {}
+  }
 
   let showQuickAddModal = false;
   let isUploading = false;
@@ -153,8 +175,35 @@
 <div class="space-y-8">
   <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
     <div>
-      <h1 class="text-3xl font-bold font-heading mb-1 text-zinc-100">Overview</h1>
-      <p class="text-zinc-400 text-sm">Ringkasan keuangan dan konsolidasi saldo pocket Anda</p>
+      <div class="flex items-center gap-3">
+        <h1 class="text-3xl font-bold font-heading text-zinc-100">Overview</h1>
+        <button
+          type="button"
+          on:click={toggleHideBalance}
+          class="py-1.5 px-3 rounded-xl bg-zinc-900/90 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 border border-zinc-800 transition-all flex items-center gap-2 text-xs font-medium"
+          title={hideBalance ? 'Tampilkan Nominal Saldo' : 'Sembunyikan Saldo'}
+          aria-label={hideBalance ? 'Tampilkan Nominal Saldo' : 'Sembunyikan Saldo'}
+        >
+          {#if hideBalance}
+            <!-- Eye Off Icon -->
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+              <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+              <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+              <line x1="2" y1="2" x2="22" y2="22" />
+            </svg>
+            <span class="text-zinc-300 text-xs font-medium">Saldo Tersembunyi</span>
+          {:else}
+            <!-- Eye Open Icon -->
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-zinc-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <span class="text-zinc-400 text-xs font-medium">Sembunyikan</span>
+          {/if}
+        </button>
+      </div>
+      <p class="text-zinc-400 text-sm mt-1">Ringkasan keuangan dan konsolidasi saldo pocket Anda</p>
     </div>
     <button 
       type="button" 
@@ -171,7 +220,7 @@
       <div class="absolute -right-6 -bottom-6 w-24 h-24 bg-teal-500/5 rounded-full blur-2xl group-hover:bg-teal-500/10 transition-all"></div>
       <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Total Saldo (Pockets)</span>
       <h3 class="text-2xl font-extrabold font-heading mt-2 text-teal-400">
-        {formatCurrency(data.totalPocketBalance ?? data.summary.net, data?.user?.defaultCurrency)}
+        {hideBalance ? 'Rp ••••••••' : formatCurrency(data.totalPocketBalance ?? data.summary.net, data?.user?.defaultCurrency)}
       </h3>
       <div class="mt-2 text-[11px] text-zinc-500 font-medium">Konsolidasi seluruh wadah uang</div>
     </div>
@@ -180,7 +229,7 @@
       <div class="absolute -right-6 -bottom-6 w-24 h-24 bg-emerald-500/5 rounded-full blur-2xl group-hover:bg-emerald-500/10 transition-all"></div>
       <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Pemasukan Bulan Ini</span>
       <h3 class="text-2xl font-extrabold font-heading mt-2 text-emerald-400">
-        +{formatCurrency(data.summary.income, data?.user?.defaultCurrency)}
+        {hideBalance ? '+Rp ••••••••' : `+${formatCurrency(data.summary.income, data?.user?.defaultCurrency)}`}
       </h3>
       <div class="mt-2 text-[11px] text-emerald-500/80 font-medium">Bulan berjalan</div>
     </div>
@@ -189,7 +238,7 @@
       <div class="absolute -right-6 -bottom-6 w-24 h-24 bg-rose-500/5 rounded-full blur-2xl group-hover:bg-rose-500/10 transition-all"></div>
       <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Pengeluaran Bulan Ini</span>
       <h3 class="text-2xl font-extrabold font-heading mt-2 text-rose-400">
-        -{formatCurrency(data.summary.expense, data?.user?.defaultCurrency)}
+        {hideBalance ? '-Rp ••••••••' : `-${formatCurrency(data.summary.expense, data?.user?.defaultCurrency)}`}
       </h3>
       <div class="mt-2 text-[11px] text-rose-500/80 font-medium">Total belanja & tagihan</div>
     </div>
@@ -198,7 +247,7 @@
       <div class="absolute -right-6 -bottom-6 w-24 h-24 bg-cyan-500/5 rounded-full blur-2xl group-hover:bg-cyan-500/10 transition-all"></div>
       <span class="text-[11px] font-bold uppercase tracking-wider text-zinc-400">Net Arus Kas</span>
       <h3 class="text-2xl font-extrabold font-heading mt-2 {data.summary.net >= 0 ? 'text-emerald-400' : 'text-rose-400'}">
-        {data.summary.net >= 0 ? '+' : ''}{formatCurrency(data.summary.net, data?.user?.defaultCurrency)}
+        {hideBalance ? 'Rp ••••••••' : `${data.summary.net >= 0 ? '+' : ''}${formatCurrency(data.summary.net, data?.user?.defaultCurrency)}`}
       </h3>
       <div class="mt-2 text-[11px] text-zinc-500 font-medium">Selisih masuk - keluar</div>
     </div>
@@ -247,7 +296,7 @@
             </div>
           </div>
           <span class="font-bold text-sm {tx.type === 'income' ? 'text-emerald-400' : tx.type === 'expense' ? 'text-rose-400' : 'text-teal-400'}">
-            {tx.type === 'income' || tx.type === 'saving' ? '+' : '-'}{formatCurrency(tx.amount, data?.user?.defaultCurrency)}
+            {hideBalance ? '••••••' : `${tx.type === 'income' || tx.type === 'saving' ? '+' : '-'}${formatCurrency(tx.amount, data?.user?.defaultCurrency)}`}
           </span>
         </div>
       {/each}
